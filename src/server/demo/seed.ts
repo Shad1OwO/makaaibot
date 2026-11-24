@@ -1,6 +1,6 @@
 import { config } from "../config.js";
 import { db, nowIso } from "../db/index.js";
-import { createAutomation, ensureSettings, updateSettings, upsertGuild, writeAudit } from "../db/repos.js";
+import { createAutomation, createReactionPanel, ensureSettings, updateSettings, upsertGuild, writeAudit } from "../db/repos.js";
 import { DEMO_CASE_SEED, DEMO_GUILDS, DEMO_USER, seeded } from "./fixtures.js";
 
 /** Create the demo bookkeeping table (safe on every boot). */
@@ -147,6 +147,28 @@ export function seedDemoData(force = false): boolean {
         Math.floor((random() * 9 + 1) * weight),
         Math.floor(random() * 4),
         Math.floor((random() * 2600 + 600) * weight),
+      );
+    }
+
+    // Reaction role panel (demo data only - nothing is posted to Discord).
+    if (guild.id === "1041728394857263104") {
+      const roleByName = (name: string) => guild.roles.find((role) => role.name === name)?.id;
+      createReactionPanel(
+        guild.id,
+        {
+          channelId: channelByName("rules") ?? welcomeChannel ?? textChannels[0]!.id,
+          title: "Pick your roles",
+          description: "React below to give yourself the matching role. Remove the reaction to drop it again.",
+          mode: "multiple",
+          color: 0x45d6b1,
+          requireRoleId: null,
+          entries: [
+            { emoji: "🎮", roleId: roleByName("Crab") ?? baseRoles[0]!, label: "Crab (announcements ping)" },
+            { emoji: "🦀", roleId: roleByName("Member") ?? baseRoles[0]!, label: "Member" },
+            { emoji: "🎨", roleId: roleByName("Helper") ?? baseRoles[0]!, label: "Showcase ping" },
+          ],
+        },
+        { messageId: null },
       );
     }
 

@@ -18,6 +18,7 @@ auto responders, server settings and a full audit trail - in one place.
 | **Members** | Roster with join dates, active timeouts, case counts and a risk label derived from history |
 | **Automations** | Welcomer (templated message + optional DM), auto roles with delay, auto responders (contains / exact / starts), event logging |
 | **Server builder** | Create / rename / delete / reorder channels and categories (text, voice, announcement, forum), create / edit / delete / reorder roles with a permission toggle grid |
+| **Reaction roles** | Self-assign role panels: post an embed, members react with an emoji to gain (or drop) the matching role. Single-pick or multi-pick, optional gate role |
 | **Settings** | Moderation policy (reason required, DM on action, escalation window), log channels and events, welcome defaults, auto roles, timezone |
 | **Audit log** | Every settings change, automation edit, structure change and moderation action, with actor and timestamp |
 | **Bot status** | Gateway connection, latency, uptime, slash command catalogue and the invite link |
@@ -38,6 +39,10 @@ the server never disagree.
 | Members | Settings | Audit log |
 | --- | --- | --- |
 | ![Members](docs/screenshots/04-members.png) | ![Settings](docs/screenshots/06-settings.png) | ![Audit log](docs/screenshots/07-audit.png) |
+
+| Reaction roles | Panel editor |
+| --- | --- |
+| ![Reaction roles](docs/screenshots/14-reaction-roles.png) | ![Panel editor](docs/screenshots/15-reaction-editor.png) |
 
 | Server builder | Role editor | Roles list |
 | --- | --- | --- |
@@ -192,6 +197,9 @@ Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, an
 | `GET` | `/api/guilds/:id/members` | Roster with risk signals |
 | `GET/POST/PATCH/DELETE` | `/api/guilds/:id/automations` | Automation CRUD |
 | `GET` | `/api/guilds/:id/audit` | Audit trail |
+| `GET/POST` | `/api/guilds/:id/reaction-roles` | List / create reaction role panels |
+| `PATCH/DELETE` | `/api/guilds/:id/reaction-roles/:panelId` | Edit / remove a panel (removes the Discord message too) |
+| `POST` | `/api/guilds/:id/reaction-roles/:panelId/{toggle,repost}` | Pause a panel / repost its message |
 | `GET` | `/api/system/bot` | Gateway status and commands |
 
 ## Environment

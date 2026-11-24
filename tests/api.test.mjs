@@ -290,6 +290,87 @@ test("managed and everyone roles are protected", async () => {
   }
 });
 
+test("reaction panels start empty and can be created", async () => {
+  const before = await call("/api/guilds/" + guildId + "/reaction-roles");
+  assert.equal(before.status, 200);
+
+  const roles = await call("/api/guilds/" + guildId + "/structure");
+  const target = roles.body.roles.find((role) => role.assignable);
+  assert.ok(target, "need at least one assignable role");
+
+  const created = await call("/api/guilds/" + guildId + "/reaction-roles", {
+    method: "POST",
+    body: JSON.stringify({
+      channelId: roles.body.channels.find((channel) => channel.type === "text").id,
+      title: "Test panel",
+      description: "react to pick",
+      mode: "multiple",
+      color: 0x45d6b1,
+      requireRoleId: null,
+      entries: [{ emoji: "🎮", roleId: target.id, label: "Gamer" }],
+    }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.panel.title, "Test panel");
+  assert.equal(created.body.panel.entries.length, 1);
+  // Demo mode never posts to Discord but still reports why nothing was sent.
+  assert.equal(created.body.posting.posted, false);
+});
+
+test("reaction panels validate emoji and role mappings", async () => {
+  const snapshot = await call("/api/guilds/" + guildId + "/structure");
+  const channelId = snapshot.body.channels.find((channel) => channel.type === "text").id;
+  const roleId = snapshot.body.roles.find((role) => role.assignable).id;
+
+  const noEntries = await call("/api/guilds/" + guildId + "/reaction-roles", {
+    method: "POST",
+    body: JSON.stringify({ channelId, title: "x", description: "", mode: "multiple", color: 0, requireRoleId: null, entries: [] }),
+  });
+  assert.equal(noEntries.status, 400);
+
+  const duplicate = await call("/api/guilds/" + guildId + "/reaction-roles", {
+    method: "POST",
+    body: JSON.stringify({
+      channelId,
+      title: "dup",
+      description: "",
+      mode: "multiple",
+      color: 0,
+      requireRoleId: null,
+      entries: [{ emoji: "🌊", roleId, label: "a" }, { emoji: "🌊", roleId, label: "b" }],
+    }),
+  });
+  assert.equal(duplicate.status, 400);
+});
+
+test("a reaction panel can be toggled, refreshed and deleted", async () => {
+  const list = await call("/api/guilds/" + guildId + "/reaction-roles");
+  const panel = list.body.items[0];
+  assert.ok(panel);
+
+  const toggled = await call("/api/guilds/" + guildId + "/reaction-roles/" + panel.id + "/toggle", {
+    method: "POST",
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(toggled.status, 200);
+  assert.equal(toggled.body.panel.enabled, false);
+
+  const repost = await call("/api/guilds/" + guildId + "/reaction-roles/" + panel.id + "/repost", { method: "POST", body: "{}" });
+  assert.equal(repost.status, 200);
+
+  const removed = await call("/api/guilds/" + guildId + "/reaction-roles/" + panel.id, { method: "DELETE" });
+  assert.equal(removed.status, 200);
+  const after = await call("/api/guilds/" + guildId + "/reaction-roles");
+  assert.ok(!after.body.items.some((item) => item.id === panel.id));
+});
+
+test("reaction panel changes are audited", async () => {
+  const audit = await call("/api/guilds/" + guildId + "/audit?pageSize=10");
+  const actions = audit.body.items.map((entry) => entry.action);
+  assert.ok(actions.includes("reaction.panel.create"));
+  assert.ok(actions.includes("reaction.panel.delete"));
+});
+
 test("signing out clears the session", async () => {
   const out = await call("/auth/logout", { method: "POST", body: "{}" });
   assert.equal(out.status, 200);

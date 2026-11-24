@@ -16,6 +16,7 @@ import { moderationRouter } from "./routes/moderation.js";
 import { settingsRouter } from "./routes/settings.js";
 import { systemRouter } from "./routes/system.js";
 import { structureRouter } from "./routes/structure.js";
+import { reactionRolesRouter } from "./routes/reactionRoles.js";
 
 export function createApp() {
   const app = express();
@@ -45,6 +46,7 @@ export function createApp() {
   scoped("automations", automationsRouter);
   scoped("audit", auditRouter);
   scoped("structure", structureRouter);
+  scoped("reaction-roles", reactionRolesRouter);
 
   const dist = path.join(config.webDist, "index.html");
   if (existsSync(dist)) {

@@ -1,4 +1,4 @@
-import type { Automation, AuditEntry, CaseStatus, GuildSettings, LogEvent, ModAction, ModCase, ModCaseStats, SettingsPatch } from "../../shared/types.js";
+import type { Automation, AuditEntry, CaseStatus, GuildSettings, LogEvent, ModAction, ModCase, ModCaseStats, ReactionEntry, ReactionPanel, ReactionPanelInput, SettingsPatch } from "../../shared/types.js";
 import type { AutomationConfig } from "../../shared/types.js";
 import { db, nowIso, todayKey } from "./index.js";
 
@@ -602,4 +602,187 @@ export function automationCounts(guildId: string): { active: number; total: numb
     .prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS active FROM automations WHERE guild_id = ?")
     .get(guildId) as { total: number | null; active: number | null };
   return { active: Number(row.active ?? 0), total: Number(row.total ?? 0) };
+}
+
+
+/* --------------------------------------------------------- reaction roles */
+
+interface PanelRow {
+  id: number;
+  guild_id: string;
+  channel_id: string;
+  message_id: string | null;
+  title: string;
+  description: string;
+  mode: "single" | "multiple";
+  color: number;
+  require_role_id: string | null;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+  posted_at: string | null;
+}
+
+interface EntryRow {
+  id: number;
+  panel_id: number;
+  emoji: string;
+  role_id: string;
+  label: string;
+  position: number;
+}
+
+function mapEntry(row: EntryRow): ReactionEntry {
+  return {
+    id: row.id,
+    panelId: row.panel_id,
+    emoji: row.emoji,
+    roleId: row.role_id,
+    label: row.label,
+    position: row.position,
+  };
+}
+
+function mapPanel(row: PanelRow, entries: EntryRow[]): ReactionPanel {
+  return {
+    id: row.id,
+    guildId: row.guild_id,
+    channelId: row.channel_id,
+    messageId: row.message_id,
+    title: row.title,
+    description: row.description,
+    mode: row.mode,
+    color: row.color,
+    requireRoleId: row.require_role_id,
+    enabled: Boolean(row.enabled),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    postedAt: row.posted_at,
+    entries: entries.filter((entry) => entry.panel_id === row.id).map(mapEntry),
+  };
+}
+
+export function listReactionPanels(guildId: string): ReactionPanel[] {
+  const panels = db
+    .prepare("SELECT * FROM reaction_panels WHERE guild_id = ? ORDER BY id DESC")
+    .all(guildId) as unknown as PanelRow[];
+  const entries = db
+    .prepare(
+      `SELECT * FROM reaction_entries WHERE panel_id IN (SELECT id FROM reaction_panels WHERE guild_id = ?) ORDER BY position, id`,
+    )
+    .all(guildId) as unknown as EntryRow[];
+  return panels.map((panel) => mapPanel(panel, entries));
+}
+
+export function getReactionPanel(guildId: string, id: number): ReactionPanel | null {
+  const panel = db.prepare("SELECT * FROM reaction_panels WHERE guild_id = ? AND id = ?").get(guildId, id) as
+    | PanelRow
+    | undefined;
+  if (!panel) return null;
+  const entries = db
+    .prepare("SELECT * FROM reaction_entries WHERE panel_id = ? ORDER BY position, id")
+    .all(id) as unknown as EntryRow[];
+  return mapPanel(panel, entries);
+}
+
+export function getReactionPanelByMessage(messageId: string): ReactionPanel | null {
+  const panel = db.prepare("SELECT * FROM reaction_panels WHERE message_id = ?").get(messageId) as PanelRow | undefined;
+  if (!panel) return null;
+  const entries = db
+    .prepare("SELECT * FROM reaction_entries WHERE panel_id = ? ORDER BY position, id")
+    .all(panel.id) as unknown as EntryRow[];
+  return mapPanel(panel, entries);
+}
+
+export function createReactionPanel(guildId: string, input: ReactionPanelInput, posted: { messageId: string | null }): ReactionPanel {
+  const now = nowIso();
+  const result = db.prepare(
+    `INSERT INTO reaction_panels (guild_id, channel_id, message_id, title, description, mode, color, require_role_id, enabled, created_at, updated_at, posted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    guildId,
+    input.channelId,
+    posted.messageId,
+    input.title,
+    input.description,
+    input.mode,
+    input.color,
+    input.requireRoleId,
+    1,
+    now,
+    now,
+    posted.messageId ? now : null,
+  );
+  const panelId = Number(result.lastInsertRowid);
+  replaceEntries(panelId, input.entries);
+  return getReactionPanel(guildId, panelId)!;
+}
+
+export function updateReactionPanel(guildId: string, id: number, input: ReactionPanelInput, posted: { messageId: string | null } | null): ReactionPanel | null {
+  const existing = getReactionPanel(guildId, id);
+  if (!existing) return null;
+  db.prepare(
+    `UPDATE reaction_panels SET channel_id = ?, title = ?, description = ?, mode = ?, color = ?, require_role_id = ?,
+       updated_at = ?, message_id = ?, posted_at = ? WHERE guild_id = ? AND id = ?`,
+  ).run(
+    input.channelId,
+    input.title,
+    input.description,
+    input.mode,
+    input.color,
+    input.requireRoleId,
+    nowIso(),
+    posted ? posted.messageId : existing.messageId,
+    posted && posted.messageId ? nowIso() : existing.postedAt,
+    guildId,
+    id,
+  );
+  replaceEntries(id, input.entries);
+  return getReactionPanel(guildId, id);
+}
+
+export function setReactionPanelMessage(guildId: string, id: number, messageId: string | null): void {
+  db.prepare("UPDATE reaction_panels SET message_id = ?, posted_at = ?, updated_at = ? WHERE guild_id = ? AND id = ?").run(
+    messageId,
+    messageId ? nowIso() : null,
+    nowIso(),
+    guildId,
+    id,
+  );
+}
+
+export function setReactionPanelEnabled(guildId: string, id: number, enabled: boolean): void {
+  db.prepare("UPDATE reaction_panels SET enabled = ?, updated_at = ? WHERE guild_id = ? AND id = ?").run(
+    enabled ? 1 : 0,
+    nowIso(),
+    guildId,
+    id,
+  );
+}
+
+export function deleteReactionPanel(guildId: string, id: number): boolean {
+  const result = db.prepare("DELETE FROM reaction_panels WHERE guild_id = ? AND id = ?").run(guildId, id);
+  if (Number(result.changes) === 0) return false;
+  db.prepare("DELETE FROM reaction_entries WHERE panel_id = ?").run(id);
+  return true;
+}
+
+function replaceEntries(panelId: number, entries: { emoji: string; roleId: string; label: string }[]): void {
+  db.prepare("DELETE FROM reaction_entries WHERE panel_id = ?").run(panelId);
+  const insert = db.prepare("INSERT INTO reaction_entries (panel_id, emoji, role_id, label, position) VALUES (?, ?, ?, ?, ?)");
+  entries.forEach((entry, index) => insert.run(panelId, entry.emoji, entry.roleId, entry.label, index));
+}
+
+export function findEntryByEmoji(panelId: number, emoji: string): ReactionEntry | null {
+  const row = db
+    .prepare("SELECT * FROM reaction_entries WHERE panel_id = ? AND emoji = ?")
+    .get(panelId, emoji) as EntryRow | undefined;
+  return row ? mapEntry(row) : null;
+}
+
+export function reactionPanelCount(guildId: string): { total: number; active: number } {
+  const row = db
+    .prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS active FROM reaction_panels WHERE guild_id = ?")
+    .get(guildId) as { total: number | null; active: number | null };
+  return { total: Number(row.total ?? 0), active: Number(row.active ?? 0) };
 }

@@ -3,6 +3,8 @@ import type {
   ChannelCreateInput,
   ChannelPatchInput,
   RoleCreateInput,
+  ReactionPanel,
+  ReactionPanelInput,
   RolePatchInput,
   ServerStructure,
   Automation,
@@ -143,6 +145,29 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ confirm }),
     }),
+  reactionPanels: (guildId: string) => request<{ items: ReactionPanel[] }>("/api/guilds/" + guildId + "/reaction-roles"),
+  createReactionPanel: (guildId: string, body: ReactionPanelInput) =>
+    request<{ panel: ReactionPanel; posting: { posted: boolean; messageId: string | null; error: string | null } }>(
+      "/api/guilds/" + guildId + "/reaction-roles",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateReactionPanel: (guildId: string, panelId: number, body: ReactionPanelInput) =>
+    request<{ panel: ReactionPanel; posting: { posted: boolean; messageId: string | null; error: string | null } }>(
+      "/api/guilds/" + guildId + "/reaction-roles/" + panelId,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
+  toggleReactionPanel: (guildId: string, panelId: number, enabled: boolean) =>
+    request<{ panel: ReactionPanel }>("/api/guilds/" + guildId + "/reaction-roles/" + panelId + "/toggle", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  repostReactionPanel: (guildId: string, panelId: number) =>
+    request<{ panel: ReactionPanel }>("/api/guilds/" + guildId + "/reaction-roles/" + panelId + "/repost", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  deleteReactionPanel: (guildId: string, panelId: number) =>
+    request<{ ok: boolean }>("/api/guilds/" + guildId + "/reaction-roles/" + panelId, { method: "DELETE" }),
   reorderRoles: (guildId: string, items: { id: string; position: number }[]) =>
     request<ServerStructure>("/api/guilds/" + guildId + "/structure/roles/reorder", {
       method: "POST",

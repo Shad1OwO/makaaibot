@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS guilds (
@@ -98,6 +98,33 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at      TEXT NOT NULL,
   expires_at      TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS reaction_panels (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id       TEXT NOT NULL,
+  channel_id     TEXT NOT NULL,
+  message_id     TEXT,
+  title          TEXT NOT NULL,
+  description    TEXT NOT NULL DEFAULT '',
+  mode           TEXT NOT NULL DEFAULT 'multiple',
+  color          INTEGER NOT NULL DEFAULT 15978135,
+  require_role_id TEXT,
+  enabled        INTEGER NOT NULL DEFAULT 1,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL,
+  posted_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_reaction_panels_guild ON reaction_panels(guild_id);
+
+CREATE TABLE IF NOT EXISTS reaction_entries (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  panel_id  INTEGER NOT NULL REFERENCES reaction_panels(id) ON DELETE CASCADE,
+  emoji     TEXT NOT NULL,
+  role_id   TEXT NOT NULL,
+  label     TEXT NOT NULL DEFAULT '',
+  position  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_reaction_entries_panel ON reaction_entries(panel_id, position);
 
 CREATE TABLE IF NOT EXISTS activity_daily (
   guild_id TEXT NOT NULL,

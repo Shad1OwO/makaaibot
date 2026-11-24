@@ -12,6 +12,7 @@ import {
   guildCounts,
   recentAudit,
   recentCases,
+  reactionPanelCount,
   topTargets,
 } from "../db/repos.js";
 import type { OverviewStats } from "../../shared/types.js";
@@ -41,6 +42,7 @@ guildsRouter.get("/:guildId/overview", requireGuild, (req, res) => {
     botCount: resources.members.filter((member) => member.bot).length,
     caseStats: stats,
     automationsActive: automations.active,
+    reactionPanels: reactionPanelCount(guildId).total,
     automationsTotal: automations.total,
     newMembers7d: counts.joins7d,
     messageCount24h: counts.messages24h,

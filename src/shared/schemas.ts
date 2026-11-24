@@ -206,6 +206,43 @@ export const reorderSchema = z
   })
   .strict();
 
+const emojiValue = z.string().trim().min(1, "An emoji is required").max(64);
+
+export const reactionPanelSchema = z
+  .object({
+    channelId: snowflake,
+    title: z.string().trim().min(1, "Give the panel a title").max(120),
+    description: z.string().trim().max(1500).default(""),
+    mode: z.enum(["single", "multiple"]),
+    color: z.number().int().min(0).max(0xffffff),
+    requireRoleId: optionalSnowflake,
+    entries: z
+      .array(
+        z.object({
+          emoji: emojiValue,
+          roleId: snowflake,
+          label: z.string().trim().max(100).default(""),
+        }).strict(),
+      )
+      .min(1, "Add at least one emoji to role mapping")
+      .max(20, "Discord allows 20 reactions per message"),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const emojis = value.entries.map((entry) => entry.emoji);
+    const duplicates = emojis.filter((emoji, index) => emojis.indexOf(emoji) !== index);
+    for (const emoji of duplicates) {
+      ctx.addIssue({ code: "custom", message: "Duplicate emoji: " + emoji, path: ["entries"] });
+    }
+    const roles = value.entries.map((entry) => entry.roleId);
+    if (value.mode === "single" && new Set(roles).size !== roles.length) {
+      ctx.addIssue({ code: "custom", message: "Single-pick panels need one unique role per emoji", path: ["entries"] });
+    }
+  });
+
+export const reactionToggleSchema = z.object({ enabled: z.boolean() }).strict();
+export const reactionRepostSchema = z.object({}).strict().default({});
+
 export const deleteConfirmSchema = z
   .object({
     /** Must equal the channel/role name; guards against misclicks. */
@@ -217,3 +254,5 @@ export type ChannelCreateInput = z.infer<typeof channelCreateSchema>;
 export type ChannelPatchInput = z.infer<typeof channelPatchSchema>;
 export type RoleCreateInput = z.infer<typeof roleCreateSchema>;
 export type RolePatchInput = z.infer<typeof rolePatchSchema>;
+
+export type ReactionPanelPayload = z.infer<typeof reactionPanelSchema>;

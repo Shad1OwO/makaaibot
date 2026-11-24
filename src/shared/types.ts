@@ -188,6 +188,8 @@ export interface OverviewStats {
   caseStats: ModCaseStats;
   automationsActive: number;
   automationsTotal: number;
+  /** Total reaction role panels configured in this server. */
+  reactionPanels: number;
   newMembers7d: number;
   messageCount24h: number;
   activity: ActivityPoint[];
@@ -238,6 +240,45 @@ export interface TemplateVars {
   user: string;
   server: string;
   memberCount: string;
+}
+
+export type ReactionMode = "single" | "multiple";
+
+export interface ReactionEntry {
+  id: number;
+  panelId: number;
+  /** Unicode emoji or a custom emoji in the form name:id. */
+  emoji: string;
+  roleId: string;
+  label: string;
+  position: number;
+}
+
+export interface ReactionPanel {
+  id: number;
+  guildId: string;
+  channelId: string;
+  messageId: string | null;
+  title: string;
+  description: string;
+  mode: ReactionMode;
+  color: number;
+  requireRoleId: string | null;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+  postedAt: string | null;
+  entries: ReactionEntry[];
+}
+
+export interface ReactionPanelInput {
+  channelId: string;
+  title: string;
+  description: string;
+  mode: ReactionMode;
+  color: number;
+  requireRoleId: string | null;
+  entries: { emoji: string; roleId: string; label: string }[];
 }
 
 export interface StructureCapabilities {

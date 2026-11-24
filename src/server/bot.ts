@@ -22,6 +22,7 @@ import { activeTimeoutCase, createCase, enabledAutomations, getSettings, markAut
 import { demoChannels, demoGuildMeta, demoMember, demoMembers, demoRoles } from './demo/fixtures.js';
 import type { ChannelCreateInput, ChannelPatchInput, RoleCreateInput, RolePatchInput } from '../shared/schemas.js';
 import { demoStructure } from './demo/structure.js';
+import { handleReactionEvent } from './services/reactionRoles.js';
 export * from './services/structure.js';
 import type { DiscordMember, GuildChannel, GuildRole, ModAction } from '../shared/types.js';
 
@@ -552,6 +553,12 @@ async function wireEvents(readyClient: Client): Promise<void> {
       await sendLog(newMessage.guildId, '**Edit** ' + author + ' in #' + channelName);
     })().catch(() => undefined);
   });
+  readyClient.on(Events.MessageReactionAdd, (reaction, user) => {
+    void handleReactionEvent(reaction, user, true).catch((error) => console.error('[bot] reaction add failed:', error));
+  });
+  readyClient.on(Events.MessageReactionRemove, (reaction, user) => {
+    void handleReactionEvent(reaction, user, false).catch((error) => console.error('[bot] reaction remove failed:', error));
+  });
   readyClient.on(Events.InteractionCreate, (interaction) => {
     void handleInteraction(interaction).catch((error) => console.error('[bot] interaction failed:', error));
   });
@@ -574,8 +581,9 @@ export async function startBot(): Promise<void> {
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
       GatewayIntentBits.GuildModeration,
+      GatewayIntentBits.GuildMessageReactions,
     ],
-    partials: [Partials.GuildMember, Partials.Channel, Partials.Message],
+    partials: [Partials.GuildMember, Partials.Channel, Partials.Message, Partials.Reaction, Partials.User],
   });
   client = instance;
   await wireEvents(instance);

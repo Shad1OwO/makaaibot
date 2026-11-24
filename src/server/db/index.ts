@@ -17,6 +17,10 @@ export function migrate(): void {
   if (version < 1) {
     db.exec(SCHEMA_SQL);
   }
+  if (version < 2) {
+    // v2 adds reaction role panels; CREATE TABLE IF NOT EXISTS keeps this idempotent.
+    db.exec(SCHEMA_SQL);
+  }
   if (version !== SCHEMA_VERSION) {
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
