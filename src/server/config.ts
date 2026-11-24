@@ -56,7 +56,8 @@ export const webDistExists = () => existsSync(path.join(config.webDist, "index.h
 
 export function inviteUrl(): string | null {
   if (!config.discord.clientId) return null;
-  const permissions = "1099781011510"; // Manage Roles, Kick, Ban, Moderate Members, View Audit Log, Send Messages, Embed Links, Manage Messages
+  // ViewChannel, ViewAuditLog, ManageRoles, KickMembers, BanMembers, ModerateMembers, SendMessages, EmbedLinks, ReadMessageHistory, ManageMessages
+  const permissions = "1099780156550";
   const scopes = "bot%20applications.commands";
   return `https://discord.com/oauth2/authorize?client_id=${config.discord.clientId}&permissions=${permissions}&scope=${scopes}`;
 }

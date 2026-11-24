@@ -56,17 +56,93 @@ servers (Crab Shores, Tidewater Guild, Rockpool Labs) and live-looking activity,
 
 ## Connect a real Discord server
 
-1. Create an application at <https://discord.com/developers/applications>.
-2. Copy the **Client ID**, **Client Secret** and **Bot Token** into `.env` (see `.env.example`).
-3. Add the redirect URL `http://localhost:4310/auth/discord/callback` under *OAuth2 -> Redirects*.
-4. Enable the **Server Members** and **Message Content** privileged intents under *Bot*.
-5. Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` and `DISCORD_BOT_TOKEN`, then restart.
-6. Open the panel, sign in with Discord, and invite the bot from **Servers** or **Bot status**.
-7. Optional: set `DISCORD_DEV_GUILD_ID` so slash commands register instantly to one guild.
+### 1. Create the Discord application
 
-Required bot permissions: Manage Roles, Kick Members, Ban Members, Moderate Members, View Audit Log,
-Manage Messages, Send Messages, Embed Links.
+1. Open <https://discord.com/developers/applications> -> **New Application**, name it (this becomes the bot name).
+2. **Bot** tab: press **Reset Token** and copy it once. Also switch on these two privileged intents:
+   - **Server Members Intent** - needed for joins/leaves, member lists, auto roles.
+   - **Message Content Intent** - needed for auto responder trigger phrases.
+   (Kicks, bans and timeouts work without either intent; reads come from the gateway.)
+3. **OAuth2** tab: copy the **Client ID** and **Client Secret**.
+4. **OAuth2 -> Redirects**: add exactly
 
+   ```text
+   http://localhost:4310/auth/discord/callback
+   ```
+
+   If you serve the panel on another host/port, add that URL instead and set `DISCORD_REDIRECT_URI` to it.
+
+### 2. Fill in `.env`
+
+```bash
+cp .env.example .env
+```
+
+```dotenv
+DISCORD_BOT_TOKEN=MTIz...your-bot-token
+DISCORD_CLIENT_ID=123456789012345678
+DISCORD_CLIENT_SECRET=your-client-secret
+DISCORD_REDIRECT_URI=http://localhost:4310/auth/discord/callback
+SESSION_SECRET=<paste the output of the node one-liner below>
+# optional: register slash commands instantly while developing
+DISCORD_DEV_GUILD_ID=123456789012345678
+```
+
+Generate the session secret:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+Verify everything before starting the panel:
+
+```bash
+npm run doctor
+```
+
+It checks the bot token, whether the client id matches that token, the client secret, the registered redirect URI,
+the two privileged intents and your dev guild - printing OK / FAIL / SKIP per line. Re-run it after any credential change.
+
+Then restart the app. The console should print `[bot] online as <name>#<tag> in N server(s)`, and the
+sign-in screen switches from *demo* to **Continue with Discord**.
+
+### 3. Invite the bot to a server
+
+Open **Bot status** in the panel (or the **Servers** page) and press *Add CrabLouge* - the invite link already carries
+the required permissions:
+
+| Permission | Why |
+| --- | --- |
+| View Channels | Read message events and channel lists |
+| Manage Roles | Auto roles, and assigning roles it creates |
+| Kick / Ban / Moderate Members | The three destructive actions |
+| View Audit Log | Correlate actions with Discord's own log |
+| Send Messages / Embed Links / Read Message History / Manage Messages | Welcome messages, logging mirror, auto responder replies |
+
+Pick the server, confirm, then check in **Bot status** that *Connected* is green and the server appears.
+
+### 4. First-run checklist in the panel
+
+1. **Settings -> Moderation policy**: choose the mod-log channel, decide whether reasons are mandatory (on by default),
+   turn on *DM the member when an action is applied* if you want members notified, set the timezone.
+2. **Settings -> Event logging**: pick the log channel and which events to mirror.
+3. **Settings -> Welcomer defaults / Auto roles**: pick a welcome channel and the roles auto-granted on join.
+4. **Automations**: add your first welcome flow or auto responder.
+5. Try `/mod member warn` in Discord - it should appear in **Moderation** and **Audit log** within seconds.
+
+Derived-server check: auto role needs the bot's role **above** the roles it grants, and
+`Manage Roles`/`Moderate Members` must not be blocked by a channel permission overwrite.
+
+### 5. Going to production
+
+```bash
+npm run build
+npm start                 # single port: serves the panel AND the API
+```
+
+Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, and keep `SESSION_SECRET` stable
+(changing it invalidates every session). Global slash commands may take up to an hour to appear - use
+`DISCORD_DEV_GUILD_ID` to test instantly. Changing `DISCORD_BOT_TOKEN` requires a restart.
 ## Scripts
 
 | Command | Description |
@@ -79,6 +155,7 @@ Manage Messages, Send Messages, Embed Links.
 | `npm run typecheck` | Type-check server and web projects |
 | `npm run seed` | Regenerate demo data (demo mode only) |
 | `npm test` | API test suite (spawns an isolated demo server on a random port) |
+| `npm run doctor` | Validate Discord credentials, intents, redirect URI and bot membership |
 
 ## Architecture
 
