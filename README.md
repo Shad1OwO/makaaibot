@@ -60,6 +60,7 @@ Manage Messages, Send Messages, Embed Links.
 | `npm start` | Run the production build (serves the panel and API from one port) |
 | `npm run typecheck` | Type-check server and web projects |
 | `npm run seed` | Regenerate demo data (demo mode only) |
+| `npm test` | API test suite (spawns an isolated demo server on a random port) |
 
 ## Architecture
 

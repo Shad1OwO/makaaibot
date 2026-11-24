@@ -14,6 +14,7 @@ export default defineConfig({
   server: {
     port: 5180,
     strictPort: true,
+    watch: { ignored: ["**/.data/**", "**/dist/**", "**/.git/**"] },
     proxy: {
       "/api": { target: "http://127.0.0.1:4310", changeOrigin: false },
       "/auth": { target: "http://127.0.0.1:4310", changeOrigin: false },
