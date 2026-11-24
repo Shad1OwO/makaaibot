@@ -14,6 +14,7 @@ const PREVIEW_ROWS = [
 export function SignIn() {
   const { session, reloadSession, toast, navigate } = useApp();
   const [busy, setBusy] = useState(false);
+  const sessionReady = session !== null;
   const demoMode = session?.demoMode ?? false;
   const oauth = session?.oauthConfigured ?? false;
 
@@ -39,7 +40,13 @@ export function SignIn() {
               <span className="absolute inset-0 animate-ping rounded-full bg-sea-400/60" />
               <span className="relative size-1.5 rounded-full bg-sea-400" />
             </span>
-            {demoMode ? "Demo workspace ready" : "Connected to Discord"}
+            {!sessionReady
+              ? "Connecting to the panel..."
+              : demoMode
+                ? "Demo workspace ready"
+                : oauth
+                  ? "Connected to Discord"
+                  : "Discord credentials not configured"}
           </div>
           <h1 className="font-display text-[42px] leading-[1.04] font-semibold tracking-[-0.03em] text-fg">
             Run your Discord
@@ -59,7 +66,7 @@ export function SignIn() {
                 </Button>
               </a>
             ) : null}
-            {demoMode ? (
+            {sessionReady && demoMode ? (
               <Button
                 variant={oauth ? "secondary" : "primary"}
                 size="md"

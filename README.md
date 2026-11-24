@@ -24,6 +24,24 @@ auto responders, server settings and a full audit trail - in one place.
 Moderation taken from Discord through `/mod member ...` is written into the same case log, so the panel and
 the server never disagree.
 
+### Screenshots
+
+| Sign in | Overview |
+| --- | --- |
+| ![Sign in](docs/screenshots/01-sign-in.png) | ![Overview](docs/screenshots/02-overview.png) |
+
+| Moderation | Automations |
+| --- | --- |
+| ![Moderation](docs/screenshots/03-moderation.png) | ![Automations](docs/screenshots/05-automations.png) |
+
+| Members | Settings | Audit log |
+| --- | --- | --- |
+| ![Members](docs/screenshots/04-members.png) | ![Settings](docs/screenshots/06-settings.png) | ![Audit log](docs/screenshots/07-audit.png) |
+
+| Bot status | Server picker | Mobile |
+| --- | --- | --- |
+| ![Bot status](docs/screenshots/08-bot-status.png) | ![Servers](docs/screenshots/09-servers.png) | ![Mobile](docs/screenshots/10-mobile-overview.png) |
+
 ## Quick start (demo mode, no Discord app needed)
 
 ```bash

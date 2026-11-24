@@ -64,9 +64,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [sessionTick]);
 
   useEffect(() => {
-    if (!session) {
+    if (!session || !session.user) {
       setGuilds([]);
       setActiveGuildIdState(null);
+      setGuildsLoading(false);
       return;
     }
     let cancelled = false;
@@ -85,8 +86,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         setGuilds([]);
         if (error instanceof ApiRequestError && error.status === 401) {
-          // Session expired: drop back to the sign-in screen.
-          setSession(null);
+          // A signed-in session was rejected (expired): drop back to the sign-in screen.
+          // Anonymous visitors legitimately get 401 here and must stay anonymous.
+          setSession((previous) => (previous && previous.user ? null : previous));
         }
       })
       .finally(() => {
