@@ -1,0 +1,43 @@
+import { SlashCommandBuilder } from "discord.js";
+
+/** Single source of truth for the slash command catalogue shown in the UI. */
+export function buildCommands() {
+  const mod = new SlashCommandBuilder().setName("mod").setDescription("Moderate a member of this server");
+  mod.addSubcommandGroup((group) => {
+    group.setName("member").setDescription("Take action against a member");
+    const actions = [
+      { name: "ban", label: "Ban a member" },
+      { name: "kick", label: "Kick a member" },
+      { name: "timeout", label: "Time a member out" },
+      { name: "warn", label: "Warn a member" },
+    ] as const;
+    for (const action of actions) {
+      group.addSubcommand((sub) => {
+        const command = sub
+          .setName(action.name)
+          .setDescription(action.label)
+          .addUserOption((option) =>
+            option.setName("user").setDescription("Member to act on").setRequired(true),
+          )
+          .addStringOption((option) =>
+            option.setName("reason").setDescription("Reason for this action").setMaxLength(320),
+          );
+        if (action.name === "timeout") {
+          command.addStringOption((option) =>
+            option.setName("duration").setDescription("Duration like 10m, 1h, 1d (default 10m)").setMaxLength(12),
+          );
+        }
+        return command;
+      });
+    }
+    return group;
+  });
+  mod.addSubcommand((sub) =>
+    sub
+      .setName("history")
+      .setDescription("Show a member's moderation history")
+      .addUserOption((option) => option.setName("user").setDescription("Member to look up").setRequired(true)),
+  );
+  const crab = new SlashCommandBuilder().setName("crab").setDescription("CrabLouge control panel");
+  return [mod.toJSON(), crab.toJSON()];
+}

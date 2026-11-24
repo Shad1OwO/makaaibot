@@ -1,0 +1,62 @@
+import "dotenv/config";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import path from "node:path";
+
+function bool(value: string | undefined, fallback = false): boolean {
+  if (value === undefined) return fallback;
+  return ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
+}
+
+function trimValue(value: string | undefined): string {
+  return (value ?? "").trim();
+}
+
+const rootDir = process.cwd();
+const databasePath = path.resolve(rootDir, trimValue(process.env.DATABASE_PATH) || ".data/crablouge.db");
+const clientId = trimValue(process.env.DISCORD_CLIENT_ID);
+const clientSecret = trimValue(process.env.DISCORD_CLIENT_SECRET);
+const botToken = trimValue(process.env.DISCORD_BOT_TOKEN);
+
+const oauthConfigured = Boolean(clientId && clientSecret);
+const explicitDemo = process.env.DEMO_MODE === undefined || process.env.DEMO_MODE === ""
+  ? null
+  : bool(process.env.DEMO_MODE);
+
+/** Demo mode: no live Discord connection, everything is backed by seeded sample data. */
+const demoMode = explicitDemo ?? !oauthConfigured;
+
+const sessionSecret =
+  trimValue(process.env.SESSION_SECRET) ||
+  randomBytes(32).toString("hex");
+
+export const config = {
+  rootDir,
+  port: Number(trimValue(process.env.PORT) || 4310),
+  publicUrl: trimValue(process.env.PUBLIC_URL) || "http://localhost:5180",
+  databasePath,
+  sessionSecret,
+  sessionSecretGenerated: !trimValue(process.env.SESSION_SECRET),
+  secureCookies: bool(process.env.SECURE_COOKIES),
+  isProduction: process.env.NODE_ENV === "production",
+  demoMode,
+  oauthConfigured,
+  discord: {
+    clientId,
+    clientSecret,
+    botToken,
+    redirectUri: trimValue(process.env.DISCORD_REDIRECT_URI) || "http://localhost:4310/auth/discord/callback",
+    devGuildId: trimValue(process.env.DISCORD_DEV_GUILD_ID) || null,
+  },
+  webDist: path.resolve(rootDir, "dist/web"),
+  version: "0.1.0",
+};
+
+export const webDistExists = () => existsSync(path.join(config.webDist, "index.html"));
+
+export function inviteUrl(): string | null {
+  if (!config.discord.clientId) return null;
+  const permissions = "1099781011510"; // Manage Roles, Kick, Ban, Moderate Members, View Audit Log, Send Messages, Embed Links, Manage Messages
+  const scopes = "bot%20applications.commands";
+  return `https://discord.com/oauth2/authorize?client_id=${config.discord.clientId}&permissions=${permissions}&scope=${scopes}`;
+}
