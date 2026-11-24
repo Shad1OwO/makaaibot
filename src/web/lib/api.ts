@@ -1,5 +1,10 @@
 import type {
   ApiError,
+  ChannelCreateInput,
+  ChannelPatchInput,
+  RoleCreateInput,
+  RolePatchInput,
+  ServerStructure,
   Automation,
   AutomationConfig,
   AuditEntry,
@@ -108,6 +113,41 @@ export const api = {
     request<{ ok: boolean }>("/api/guilds/" + guildId + "/automations/" + id, { method: "DELETE" }),
   audit: (guildId: string, params: { search?: string; page?: number; pageSize?: number }) =>
     request<Paginated<AuditEntry>>("/api/guilds/" + guildId + "/audit" + query(params)),
+  structure: (guildId: string) => request<ServerStructure>("/api/guilds/" + guildId + "/structure"),
+  createChannel: (guildId: string, body: ChannelCreateInput) =>
+    request<ServerStructure>("/api/guilds/" + guildId + "/structure/channels", { method: "POST", body: JSON.stringify(body) }),
+  updateChannel: (guildId: string, channelId: string, body: ChannelPatchInput) =>
+    request<ServerStructure>("/api/guilds/" + guildId + "/structure/channels/" + channelId, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteChannel: (guildId: string, channelId: string, confirm: string) =>
+    request<ServerStructure>("/api/guilds/" + guildId + "/structure/channels/" + channelId, {
+      method: "DELETE",
+      body: JSON.stringify({ confirm }),
+    }),
+  reorderChannels: (guildId: string, items: { id: string; position: number }[]) =>
+    request<ServerStructure>("/api/guilds/" + guildId + "/structure/channels/reorder", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
+  createRole: (guildId: string, body: RoleCreateInput) =>
+    request<ServerStructure>("/api/guilds/" + guildId + "/structure/roles", { method: "POST", body: JSON.stringify(body) }),
+  updateRole: (guildId: string, roleId: string, body: RolePatchInput) =>
+    request<ServerStructure>("/api/guilds/" + guildId + "/structure/roles/" + roleId, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteRole: (guildId: string, roleId: string, confirm: string) =>
+    request<ServerStructure>("/api/guilds/" + guildId + "/structure/roles/" + roleId, {
+      method: "DELETE",
+      body: JSON.stringify({ confirm }),
+    }),
+  reorderRoles: (guildId: string, items: { id: string; position: number }[]) =>
+    request<ServerStructure>("/api/guilds/" + guildId + "/structure/roles/reorder", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
   bot: () => request<BotStatus & { inviteUrl: string | null; demoSeed: { generatedAt: string | null } | null }>("/api/system/bot"),
   reseed: () => request<{ ok: boolean }>("/api/system/demo/reseed", { method: "POST", body: "{}" }),
 };

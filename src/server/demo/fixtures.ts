@@ -51,6 +51,10 @@ const role = (id: string, name: string, color: number, position: number, managed
   position,
   managed,
   assignable: !managed,
+  permissions: "0",
+  hoist: position >= 70,
+  mentionable: position >= 70,
+  everyone: position === 100 && name === "Owner",
 });
 
 const member = (id: string, username: string, displayName: string, joinedDaysAgo: number, roles: string[], extra: Partial<DemoMemberSpec> = {}): DiscordMember => ({

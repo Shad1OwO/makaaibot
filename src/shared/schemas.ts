@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AUTOMATION_KINDS, LOG_EVENTS, MAX_AUTORESPONDER_TRIGGER, MAX_CASE_REASON, MAX_TEMPLATE, MOD_ACTIONS } from "./constants.js";
+import { AUTOMATION_KINDS, CHANNEL_KINDS, CHANNEL_NAME_MAX, LOG_EVENTS, MAX_AUTORESPONDER_TRIGGER, MAX_CASE_REASON, MAX_TEMPLATE, MOD_ACTIONS, ROLE_NAME_MAX, SLOWMODE_MAX } from "./constants.js";
 
 const snowflake = z.string().regex(/^\d{6,20}$/, "Expected a Discord snowflake id");
 const optionalSnowflake = z.union([snowflake, z.null()]);
@@ -120,3 +120,100 @@ export type SettingsPatchInput = z.infer<typeof settingsPatchSchema>;
 export type ModActionInput = z.infer<typeof modActionBodySchema>;
 export type AutomationCreateInput = z.infer<typeof automationCreateSchema>;
 export type AutomationPatchInput = z.infer<typeof automationPatchSchema>;
+
+/* ------------------------------------------------------- server structure */
+
+const channelName = z
+  .string()
+  .trim()
+  .min(1, "Channel name is required")
+  .max(CHANNEL_NAME_MAX)
+  .refine((value) => !/^[#\s]|\s$/.test(value), "Channel names cannot start with # or whitespace");
+
+const topic = z.string().max(1024, "Topics are limited to 1024 characters");
+
+export const channelCreateSchema = z
+  .object({
+    name: channelName,
+    kind: z.enum(CHANNEL_KINDS),
+    parentId: optionalSnowflake,
+    topic: topic.optional(),
+    nsfw: z.boolean().optional(),
+    slowmodeSeconds: z.number().int().min(0).max(SLOWMODE_MAX).optional(),
+    userLimit: z.number().int().min(0).max(99).optional(),
+  })
+  .strict()
+  .refine((value) => value.kind === "category" || value.parentId !== undefined, {
+    message: "Pick a category (or explicitly choose none)",
+    path: ["parentId"],
+  })
+  .refine((value) => !(value.kind === "category" && value.parentId), {
+    message: "Categories cannot be nested inside another category",
+    path: ["parentId"],
+  });
+
+export const channelPatchSchema = z
+  .object({
+    name: channelName.optional(),
+    topic: z.union([topic, z.null()]).optional(),
+    nsfw: z.boolean().optional(),
+    slowmodeSeconds: z.number().int().min(0).max(SLOWMODE_MAX).optional(),
+    userLimit: z.number().int().min(0).max(99).optional(),
+    parentId: optionalSnowflake.optional(),
+  })
+  .strict();
+
+const permissionsBitfield = z
+  .string()
+  .regex(/^\d{1,20}$/, "Permissions must be a decimal bitfield")
+  .refine((value) => {
+    try {
+      return BigInt(value) >= 0n;
+    } catch {
+      return false;
+    }
+  }, "Permissions bitfield is out of range");
+
+const roleName = z.string().trim().min(1, "Role name is required").max(ROLE_NAME_MAX);
+const roleColor = z.number().int().min(0).max(0xffffff);
+
+export const roleCreateSchema = z
+  .object({
+    name: roleName,
+    color: roleColor,
+    hoist: z.boolean(),
+    mentionable: z.boolean(),
+    permissions: permissionsBitfield,
+  })
+  .strict();
+
+export const rolePatchSchema = z
+  .object({
+    name: roleName.optional(),
+    color: roleColor.optional(),
+    hoist: z.boolean().optional(),
+    mentionable: z.boolean().optional(),
+    permissions: permissionsBitfield.optional(),
+  })
+  .strict();
+
+export const reorderSchema = z
+  .object({
+    items: z
+      .array(z.object({ id: snowflake, position: z.number().int().min(0).max(9999) }).strict())
+      .min(1)
+      .max(200),
+  })
+  .strict();
+
+export const deleteConfirmSchema = z
+  .object({
+    /** Must equal the channel/role name; guards against misclicks. */
+    confirm: z.string().min(1).max(120),
+  })
+  .strict();
+
+export type ChannelCreateInput = z.infer<typeof channelCreateSchema>;
+export type ChannelPatchInput = z.infer<typeof channelPatchSchema>;
+export type RoleCreateInput = z.infer<typeof roleCreateSchema>;
+export type RolePatchInput = z.infer<typeof rolePatchSchema>;

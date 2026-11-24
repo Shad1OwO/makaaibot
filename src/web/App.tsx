@@ -9,10 +9,11 @@ import { Automations } from "./pages/Automations";
 import { Settings } from "./pages/Settings";
 import { AuditLog } from "./pages/AuditLog";
 import { BotStatus } from "./pages/BotStatus";
+import { ServerBuilder } from "./pages/ServerBuilder";
 import { Servers } from "./pages/Servers";
 import { Button, Panel, Skeleton } from "./components/ui";
 
-const SECTIONS = ["", "moderation", "members", "automations", "settings", "audit", "bot"];
+const SECTIONS = ["", "moderation", "members", "automations", "builder", "settings", "audit", "bot"];
 
 export function App() {
   const { session, sessionLoading, route, guilds, activeGuildId, setActiveGuildId, navigate } = useApp();
@@ -81,6 +82,7 @@ export function App() {
       {section === "moderation" ? <Moderation /> : null}
       {section === "members" ? <Members /> : null}
       {section === "automations" ? <Automations /> : null}
+      {section === "builder" ? <ServerBuilder /> : null}
       {section === "settings" ? <Settings /> : null}
       {section === "audit" ? <AuditLog /> : null}
       {section === "bot" ? <BotStatus /> : null}

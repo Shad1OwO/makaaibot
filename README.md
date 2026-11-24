@@ -17,8 +17,9 @@ auto responders, server settings and a full audit trail - in one place.
 | **Moderation** | Create warn / timeout / kick / ban / unban actions from the panel, filter and search cases, revoke active cases |
 | **Members** | Roster with join dates, active timeouts, case counts and a risk label derived from history |
 | **Automations** | Welcomer (templated message + optional DM), auto roles with delay, auto responders (contains / exact / starts), event logging |
+| **Server builder** | Create / rename / delete / reorder channels and categories (text, voice, announcement, forum), create / edit / delete / reorder roles with a permission toggle grid |
 | **Settings** | Moderation policy (reason required, DM on action, escalation window), log channels and events, welcome defaults, auto roles, timezone |
-| **Audit log** | Every settings change, automation edit and moderation action, with actor and timestamp |
+| **Audit log** | Every settings change, automation edit, structure change and moderation action, with actor and timestamp |
 | **Bot status** | Gateway connection, latency, uptime, slash command catalogue and the invite link |
 
 Moderation taken from Discord through `/mod member ...` is written into the same case log, so the panel and
@@ -37,6 +38,10 @@ the server never disagree.
 | Members | Settings | Audit log |
 | --- | --- | --- |
 | ![Members](docs/screenshots/04-members.png) | ![Settings](docs/screenshots/06-settings.png) | ![Audit log](docs/screenshots/07-audit.png) |
+
+| Server builder | Role editor | Roles list |
+| --- | --- | --- |
+| ![Server builder](docs/screenshots/11-server-builder.png) | ![Role editor](docs/screenshots/12-role-editor.png) | ![Roles](docs/screenshots/13-roles-list.png) |
 
 | Bot status | Server picker | Mobile |
 | --- | --- | --- |
@@ -116,6 +121,7 @@ the required permissions:
 | View Channels | Read message events and channel lists |
 | Manage Roles | Auto roles, and assigning roles it creates |
 | Kick / Ban / Moderate Members | The three destructive actions |
+| Manage Channels | Server builder: create/rename/reorder/delete channels |
 | View Audit Log | Correlate actions with Discord's own log |
 | Send Messages / Embed Links / Read Message History / Manage Messages | Welcome messages, logging mirror, auto responder replies |
 

@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import {
   Activity,
   ChevronsUpDown,
+  FolderTree,
   Command,
   Gauge,
   History,
@@ -25,6 +26,7 @@ const NAV = [
   { key: "moderation", label: "Moderation", icon: ShieldHalf, hint: "Cases, warn/bans, timeouts" },
   { key: "members", label: "Members", icon: Users, hint: "Roster with risk signals" },
   { key: "automations", label: "Automations", icon: Sparkles, hint: "Welcomer, autorole, responders" },
+  { key: "builder", label: "Server builder", icon: FolderTree, hint: "Channels and roles" },
   { key: "settings", label: "Settings", icon: Settings2, hint: "Channels, logs, policy" },
   { key: "audit", label: "Audit log", icon: History, hint: "Every change, timestamped" },
   { key: "bot", label: "Bot status", icon: Activity, hint: "Gateway connection details" },

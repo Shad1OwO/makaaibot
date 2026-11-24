@@ -20,6 +20,9 @@ import { config } from './config.js';
 import { bumpActivity } from './db/index.js';
 import { activeTimeoutCase, createCase, enabledAutomations, getSettings, markAutomationTriggered, writeAudit } from './db/repos.js';
 import { demoChannels, demoGuildMeta, demoMember, demoMembers, demoRoles } from './demo/fixtures.js';
+import type { ChannelCreateInput, ChannelPatchInput, RoleCreateInput, RolePatchInput } from '../shared/schemas.js';
+import { demoStructure } from './demo/structure.js';
+export * from './services/structure.js';
 import type { DiscordMember, GuildChannel, GuildRole, ModAction } from '../shared/types.js';
 
 const PERMANENT_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000;
@@ -72,7 +75,7 @@ function mapMember(member: GuildMember): DiscordMember {
   };
 }
 
-function mapRoles(guild: Guild): GuildRole[] {
+export function mapRoles(guild: Guild): GuildRole[] {
   return Array.from(guild.roles.cache.values())
     .sort((a, b) => b.position - a.position)
     .map((role) => ({
@@ -82,20 +85,32 @@ function mapRoles(guild: Guild): GuildRole[] {
       position: role.position,
       managed: role.managed,
       assignable: !role.managed && role.id !== guild.id,
+      permissions: role.permissions.bitfield.toString(),
+      hoist: role.hoist,
+      mentionable: role.mentionable,
+      everyone: role.id === guild.id,
     }));
 }
 
-function mapChannels(guild: Guild): GuildChannel[] {
+export function mapChannels(guild: Guild): GuildChannel[] {
   return Array.from(guild.channels.cache.values())
     .filter((channel) => 'rawPosition' in channel)
     .sort((a, b) => Number(a.rawPosition ?? 0) - Number(b.rawPosition ?? 0))
-    .map((channel) => ({
-      id: channel.id,
-      name: channel.name,
-      type: channelKind(channel.type),
-      parentId: 'parentId' in channel ? ((channel.parentId as string | null) ?? null) : null,
-      position: Number(('rawPosition' in channel ? channel.rawPosition : 0) ?? 0),
-    }));
+    .map((channel) => {
+      const textLike = 'topic' in channel;
+      const voiceLike = 'userLimit' in channel;
+      return {
+        id: channel.id,
+        name: channel.name,
+        type: channelKind(channel.type),
+        parentId: 'parentId' in channel ? ((channel.parentId as string | null) ?? null) : null,
+        position: Number(('rawPosition' in channel ? channel.rawPosition : 0) ?? 0),
+        topic: textLike ? ((channel as { topic?: string | null }).topic ?? null) : undefined,
+        nsfw: 'nsfw' in channel ? Boolean((channel as { nsfw?: boolean }).nsfw) : undefined,
+        slowmodeSeconds: 'rateLimitPerUser' in channel ? Number((channel as { rateLimitPerUser?: number }).rateLimitPerUser ?? 0) : undefined,
+        userLimit: voiceLike ? Number((channel as { userLimit?: number }).userLimit ?? 0) : undefined,
+      };
+    });
 }
 
 export interface GuildResources {
@@ -110,23 +125,24 @@ export interface GuildResources {
   botPresent: boolean;
 }
 
-function demoResources(guildId: string): GuildResources | null {
+export function demoResources(guildId: string): GuildResources | null {
   const meta = demoGuildMeta(guildId);
   if (!meta) return null;
+  const overlay = demoStructure(guildId, demoChannels(guildId), demoRoles(guildId));
   return {
     guildId,
     name: meta.name,
     iconUrl: null,
     memberCount: meta.memberCount,
-    channels: demoChannels(guildId),
-    roles: demoRoles(guildId),
+    channels: [...overlay.channels].sort((a, b) => a.position - b.position),
+    roles: [...overlay.roles].sort((a, b) => b.position - a.position),
     members: demoMembers(guildId),
     onlineCount: Math.floor(meta.memberCount * 0.18) + 12,
     botPresent: true,
   };
 }
 
-async function liveGuild(guildId: string): Promise<Guild | null> {
+export async function liveGuild(guildId: string): Promise<Guild | null> {
   if (!client || !client.isReady()) return null;
   const cached = client.guilds.cache.get(guildId);
   if (cached) return cached;

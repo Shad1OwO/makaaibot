@@ -74,3 +74,44 @@ export const ALLOWED_MENTION_REPLIES = false;
 export const MAX_CASE_REASON = 320;
 export const MAX_TEMPLATE = 1500;
 export const MAX_AUTORESPONDER_TRIGGER = 120;
+
+/* ------------------------------------------------------- server structure */
+
+export const CHANNEL_KINDS = ["text", "voice", "category", "announcement", "forum"] as const;
+export type ChannelKind = (typeof CHANNEL_KINDS)[number];
+
+export const CHANNEL_KIND_META: Record<ChannelKind, { label: string; icon: string; blurb: string }> = {
+  text: { label: "Text", icon: "hash", blurb: "Messages, threads and files" },
+  voice: { label: "Voice", icon: "volume", blurb: "Live voice and stage rooms" },
+  category: { label: "Category", icon: "folder", blurb: "Groups channels in the sidebar" },
+  announcement: { label: "Announcement", icon: "megaphone", blurb: "Followable broadcast channel" },
+  forum: { label: "Forum", icon: "messages", blurb: "Threaded topic boards" },
+};
+
+/** Subset of Discord permissions the panel exposes for editing. */
+export const PERMISSION_FLAGS = [
+  { key: "ViewChannel", label: "View channels", bit: 1n << 10n, group: "general" },
+  { key: "ManageChannels", label: "Manage channels", bit: 1n << 4n, group: "general" },
+  { key: "ManageRoles", label: "Manage roles", bit: 1n << 28n, group: "general" },
+  { key: "ViewAuditLog", label: "View audit log", bit: 1n << 7n, group: "general" },
+  { key: "SendMessages", label: "Send messages", bit: 1n << 11n, group: "text" },
+  { key: "SendMessagesInThreads", label: "Send in threads", bit: 1n << 38n, group: "text" },
+  { key: "EmbedLinks", label: "Embed links", bit: 1n << 14n, group: "text" },
+  { key: "AttachFiles", label: "Attach files", bit: 1n << 15n, group: "text" },
+  { key: "ReadMessageHistory", label: "Read history", bit: 1n << 16n, group: "text" },
+  { key: "MentionEveryone", label: "Mention everyone", bit: 1n << 17n, group: "text" },
+  { key: "ManageMessages", label: "Manage messages", bit: 1n << 13n, group: "text" },
+  { key: "AddReactions", label: "Add reactions", bit: 1n << 6n, group: "text" },
+  { key: "Connect", label: "Connect", bit: 1n << 20n, group: "voice" },
+  { key: "Speak", label: "Speak", bit: 1n << 21n, group: "voice" },
+  { key: "MuteMembers", label: "Mute members", bit: 1n << 22n, group: "voice" },
+  { key: "MoveMembers", label: "Move members", bit: 1n << 24n, group: "voice" },
+  { key: "KickMembers", label: "Kick members", bit: 1n << 1n, group: "moderation" },
+  { key: "BanMembers", label: "Ban members", bit: 1n << 2n, group: "moderation" },
+  { key: "ModerateMembers", label: "Timeout members", bit: 1n << 40n, group: "moderation" },
+  { key: "Administrator", label: "Administrator", bit: 1n << 3n, group: "danger" },
+] as const;
+
+export const SLOWMODE_MAX = 21600;
+export const CHANNEL_NAME_MAX = 100;
+export const ROLE_NAME_MAX = 100;

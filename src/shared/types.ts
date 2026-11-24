@@ -1,6 +1,6 @@
 import type { AutomationKind, CaseStatus, LogEvent, ModAction } from "./constants.js";
 
-export type { AutomationKind, CaseStatus, LogEvent, ModAction } from "./constants.js";
+export type { AutomationKind, CaseStatus, ChannelKind, LogEvent, ModAction } from "./constants.js";
 
 export interface GuildSummary {
   id: string;
@@ -21,6 +21,12 @@ export interface GuildChannel {
   type: "text" | "voice" | "category" | "announcement" | "forum" | "stage" | "other";
   parentId: string | null;
   position: number;
+  /** Only present on text-like channels. */
+  topic?: string | null;
+  nsfw?: boolean;
+  slowmodeSeconds?: number;
+  /** Only present on voice channels. */
+  userLimit?: number;
 }
 
 export interface GuildRole {
@@ -30,6 +36,12 @@ export interface GuildRole {
   position: number;
   managed: boolean;
   assignable: boolean;
+  /** Decimal bitfield of the role's permissions. */
+  permissions: string;
+  hoist: boolean;
+  mentionable: boolean;
+  /** True for the implicit @everyone role (its id equals the guild id). */
+  everyone?: boolean;
 }
 
 export interface DiscordMember {
@@ -226,4 +238,56 @@ export interface TemplateVars {
   user: string;
   server: string;
   memberCount: string;
+}
+
+export interface StructureCapabilities {
+  /** Panel is demo mode: mutations are simulated against sample data. */
+  demo: boolean;
+  manageChannels: boolean;
+  manageRoles: boolean;
+  /** Bot role position; roles at or above it cannot be edited. */
+  botRolePosition: number | null;
+  /** Reasons the builder is unavailable, if any. */
+  blocked: string[];
+}
+
+export interface ServerStructure {
+  channels: GuildChannel[];
+  roles: GuildRole[];
+  capabilities: StructureCapabilities;
+}
+
+export interface ChannelCreateInput {
+  name: string;
+  kind: import("./constants.js").ChannelKind;
+  parentId: string | null;
+  topic?: string;
+  nsfw?: boolean;
+  slowmodeSeconds?: number;
+  userLimit?: number;
+}
+
+export interface ChannelPatchInput {
+  name?: string;
+  topic?: string | null;
+  nsfw?: boolean;
+  slowmodeSeconds?: number;
+  userLimit?: number;
+  parentId?: string | null;
+}
+
+export interface RoleCreateInput {
+  name: string;
+  color: number;
+  hoist: boolean;
+  mentionable: boolean;
+  permissions: string;
+}
+
+export interface RolePatchInput {
+  name?: string;
+  color?: number;
+  hoist?: boolean;
+  mentionable?: boolean;
+  permissions?: string;
 }

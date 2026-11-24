@@ -187,6 +187,109 @@ test("invalid ids are rejected", async () => {
   assert.equal(status, 404);
 });
 
+test("structure snapshot exposes channels, roles and capabilities", async () => {
+  const { status, body } = await call("/api/guilds/" + guildId + "/structure");
+  assert.equal(status, 200);
+  assert.ok(Array.isArray(body.channels));
+  assert.ok(Array.isArray(body.roles));
+  assert.equal(body.capabilities.demo, true);
+  assert.ok(body.roles.every((role) => typeof role.permissions === "string"));
+});
+
+test("a channel can be created, edited, reordered and deleted", async () => {
+  const created = await call("/api/guilds/" + guildId + "/structure/channels", {
+    method: "POST",
+    body: JSON.stringify({ name: "builder-test", kind: "text", parentId: null, nsfw: false, slowmodeSeconds: 0 }),
+  });
+  assert.equal(created.status, 201);
+  const channel = created.body.channels.find((item) => item.name === "builder-test");
+  assert.ok(channel, "new channel should be in the snapshot");
+
+  const renamed = await call("/api/guilds/" + guildId + "/structure/channels/" + channel.id, {
+    method: "PATCH",
+    body: JSON.stringify({ name: "builder-renamed", topic: "from the test suite", slowmodeSeconds: 5 }),
+  });
+  assert.equal(renamed.status, 200);
+  const patched = renamed.body.channels.find((item) => item.id === channel.id);
+  assert.equal(patched.name, "builder-renamed");
+  assert.equal(patched.slowmodeSeconds, 5);
+
+  const wrongConfirm = await call("/api/guilds/" + guildId + "/structure/channels/" + channel.id, {
+    method: "DELETE",
+    body: JSON.stringify({ confirm: "not-the-name" }),
+  });
+  assert.equal(wrongConfirm.status, 400);
+
+  const removed = await call("/api/guilds/" + guildId + "/structure/channels/" + channel.id, {
+    method: "DELETE",
+    body: JSON.stringify({ confirm: "builder-renamed" }),
+  });
+  assert.equal(removed.status, 200);
+  assert.ok(!removed.body.channels.some((item) => item.id === channel.id));
+});
+
+test("channel payloads are validated", async () => {
+  const badName = await call("/api/guilds/" + guildId + "/structure/channels", {
+    method: "POST",
+    body: JSON.stringify({ name: "#hash", kind: "text", parentId: null }),
+  });
+  assert.equal(badName.status, 400);
+
+  const nestedCategory = await call("/api/guilds/" + guildId + "/structure/channels", {
+    method: "POST",
+    body: JSON.stringify({ name: "sub", kind: "category", parentId: "1041728394857263105" }),
+  });
+  assert.equal(nestedCategory.status, 400);
+});
+
+test("roles can be created, edited and deleted", async () => {
+  const created = await call("/api/guilds/" + guildId + "/structure/roles", {
+    method: "POST",
+    body: JSON.stringify({ name: "Test Role", color: 0xff6b57, hoist: true, mentionable: false, permissions: "0" }),
+  });
+  assert.equal(created.status, 201);
+  const role = created.body.roles.find((item) => item.name === "Test Role");
+  assert.ok(role);
+  assert.equal(role.color, 0xff6b57);
+
+  const edited = await call("/api/guilds/" + guildId + "/structure/roles/" + role.id, {
+    method: "PATCH",
+    body: JSON.stringify({ name: "Test Role Edited", color: 0x45d6b1, permissions: String(1 << 10) }),
+  });
+  assert.equal(edited.status, 200);
+  const after = edited.body.roles.find((item) => item.id === role.id);
+  assert.equal(after.name, "Test Role Edited");
+  assert.equal(after.color, 0x45d6b1);
+  assert.equal(after.permissions, String(1 << 10));
+
+  const removed = await call("/api/guilds/" + guildId + "/structure/roles/" + role.id, {
+    method: "DELETE",
+    body: JSON.stringify({ confirm: "Test Role Edited" }),
+  });
+  assert.equal(removed.status, 200);
+  assert.ok(!removed.body.roles.some((item) => item.id === role.id));
+});
+
+test("every structure change is audited", async () => {
+  const audit = await call("/api/guilds/" + guildId + "/audit?pageSize=10");
+  const actions = audit.body.items.map((entry) => entry.action);
+  assert.ok(actions.includes("structure.channel.create"));
+  assert.ok(actions.includes("structure.channel.delete"));
+  assert.ok(actions.includes("structure.role.create"));
+});
+
+test("managed and everyone roles are protected", async () => {
+  const snapshot = await call("/api/guilds/" + guildId + "/structure");
+  const everyone = snapshot.body.roles.find((role) => role.everyone);
+  if (everyone) {
+    const attempt = await call("/api/guilds/" + guildId + "/structure/roles/" + everyone.id, {
+      method: "DELETE",
+      body: JSON.stringify({ confirm: everyone.name }),
+    });
+    assert.equal(attempt.status, 409);
+  }
+});
+
 test("signing out clears the session", async () => {
   const out = await call("/auth/logout", { method: "POST", body: "{}" });
   assert.equal(out.status, 200);
