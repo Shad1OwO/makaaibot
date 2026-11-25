@@ -5,7 +5,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-const PORT = 4400 + Math.floor(Math.random() * 40);
+let portCursor = 4700 + (process.pid % 150);
+function nextPort() {
+  portCursor += 3;
+  if (portCursor > 6390) portCursor = 4710;
+  return portCursor;
+}
+const PORT = nextPort();
 const BASE = "http://127.0.0.1:" + PORT;
 const workDir = mkdtempSync(path.join(tmpdir(), "crablouge-test-"));
 let child = null;
@@ -22,7 +28,19 @@ async function call(pathname, init = {}) {
 }
 
 async function withServer(env, fn) {
-  const port = 4400 + Math.floor(Math.random() * 300);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await withServerOnce(env, fn);
+    } catch (error) {
+      // Only retry boot failures; assertion errors must surface unchanged.
+      if (!/healthy|ECONNREFUSED|EADDRINUSE/.test(String(error && error.message))) throw error;
+      if (attempt === 2) throw error;
+    }
+  }
+}
+
+async function withServerOnce(env, fn) {
+  const port = nextPort();
   const dir = mkdtempSync(path.join(tmpdir(), "crablouge-mode-"));
   const base = "http://127.0.0.1:" + port;
   const child = spawn(process.execPath, ["node_modules/tsx/dist/cli.mjs", "src/server/index.ts"], {
@@ -50,9 +68,16 @@ async function withServer(env, fn) {
     try { body = text ? JSON.parse(text) : null; } catch { body = text; }
     return { status: response.status, body, headers: response.headers };
   };
-  for (let i = 0; i < 40; i += 1) {
-    try { if ((await fetch(base + "/api/health")).ok) break; } catch { /* booting */ }
-    await new Promise((resolve) => setTimeout(resolve, 400));
+  let healthy = false;
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      if ((await fetch(base + "/api/health")).ok) { healthy = true; break; }
+    } catch { /* booting */ }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  if (!healthy) {
+    child.kill();
+    throw new Error("server did not become healthy on port " + port);
   }
   try {
     return await fn(call, base);
