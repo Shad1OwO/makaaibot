@@ -9,7 +9,6 @@ import {
   type Interaction,
   ChannelType,
   DiscordAPIError,
-  EmbedBuilder,
   Events,
   GatewayIntentBits,
   MessageFlags,
@@ -24,7 +23,7 @@ import { demoChannels, demoGuildMeta, demoMember, demoMembers, demoRoles } from 
 import type { ChannelCreateInput, ChannelPatchInput, RoleCreateInput, RolePatchInput } from '../shared/schemas.js';
 import { demoStructure } from './demo/structure.js';
 import { handleReactionEvent } from './services/reactionRoles.js';
-import { collectMessages, isAllowedChannel, parseMessageCount, summarize, SUMMARY_LIMITS } from './services/summarizer.js';
+import { buildSummaryEmbed, collectMessages, isAllowedChannel, parseMessageCount, relativeWindow, summarize, SUMMARY_LIMITS } from './services/summarizer.js';
 export * from './services/structure.js';
 import type { DiscordMember, GuildChannel, GuildRole, ModAction } from '../shared/types.js';
 
@@ -542,34 +541,13 @@ async function handleSummarize(interaction: ChatInputCommandInteraction): Promis
       return;
     }
 
-    const embed = new EmbedBuilder()
-      .setTitle('Summary of the last ' + result.messageCount + ' messages')
-      .setColor(0x45d6b1)
-      .setDescription(result.summary)
-      .setFooter({
-        text:
-          (result.engine === 'ai' ? 'AI summary' : 'Local summary') +
-          ' - ' + result.participantCount + (result.participantCount === 1 ? ' participant' : ' participants') +
-          (result.from ? ' - window ' + formatRelative(result.from) + ' to now' : ''),
-      });
-
-    await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
+    await interaction.editReply({ embeds: [buildSummaryEmbed(result)], allowedMentions: { parse: [] } });
   } catch (error) {
     console.error('[bot] summarize failed:', error);
     await interaction
       .editReply('Could not summarise this channel: ' + (error instanceof Error ? error.message : 'unknown error'))
       .catch(() => undefined);
   }
-}
-
-function formatRelative(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const minutes = Math.round(diff / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return minutes + 'm ago';
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return hours + 'h ago';
-  return Math.round(hours / 24) + 'd ago';
 }
 
 async function handleInteraction(interaction: Interaction): Promise<void> {

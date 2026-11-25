@@ -558,6 +558,55 @@ test("the /summarize command is part of the registered catalogue", async () => {
   assert.equal(messages.max_value, 200);
 });
 
+test("summary embed carries title, description and engine footer", async () => {
+  const { buildSummaryEmbed, summarizeLocally } = await import("../src/server/services/summarizer.ts");
+  const messages = [
+    { author: "Tidecaller", content: "Staging is failing on the migration step.", createdAt: new Date().toISOString(), attachments: 0, isBot: false },
+    { author: "Saltwater Jo", content: "Reset done, migration passed.", createdAt: new Date().toISOString(), attachments: 0, isBot: false },
+  ];
+  const result = summarizeLocally(messages, false);
+  const embed = buildSummaryEmbed(result).toJSON();
+  assert.equal(embed.title, "Summary of the last 2 messages");
+  assert.ok(embed.description.includes("2 messages from 2 people"));
+  assert.match(embed.footer.text, /Local summary/);
+  assert.match(embed.footer.text, /2 participants/);
+  assert.equal(typeof embed.color, "number");
+});
+
+test("embed title is singular for a single message", async () => {
+  const { buildSummaryEmbed, summarizeLocally } = await import("../src/server/services/summarizer.ts");
+  const result = summarizeLocally(
+    [{ author: "Solo", content: "just one", createdAt: new Date().toISOString(), attachments: 0, isBot: false }],
+    false,
+  );
+  const embed = buildSummaryEmbed(result).toJSON();
+  assert.equal(embed.title, "Summary of the last 1 message");
+  assert.match(embed.footer.text, /1 participant(?!s)/);
+});
+
+test("relative window labels age correctly", async () => {
+  const { relativeWindow } = await import("../src/server/services/summarizer.ts");
+  const now = Date.now();
+  assert.equal(relativeWindow(new Date(now - 30_000).toISOString(), now), "just now");
+  assert.equal(relativeWindow(new Date(now - 5 * 60_000).toISOString(), now), "5m ago");
+  assert.equal(relativeWindow(new Date(now - 3 * 3600_000).toISOString(), now), "3h ago");
+  assert.equal(relativeWindow(new Date(now - 5 * 86400_000).toISOString(), now), "5d ago");
+});
+
+test("keyword extraction ignores URLs and noise words", async () => {
+  const { summarizeLocally } = await import("../src/server/services/summarizer.ts");
+  const messages = [
+    { author: "a", content: "Look at https://vrchat.com/home https://discord.com/x for the tracking parameters", createdAt: new Date().toISOString(), attachments: 0, isBot: false },
+    { author: "b", content: "The tracking parameters broke the face tracking again", createdAt: new Date().toISOString(), attachments: 0, isBot: false },
+    { author: "c", content: "tracking parameters need fixing", createdAt: new Date().toISOString(), attachments: 0, isBot: false },
+  ];
+  const result = summarizeLocally(messages, false);
+  assert.ok(result.highlights.includes("tracking"), "repeated real word should survive");
+  for (const noise of ["https", "http", "www", "com", "discord", "youtube", "embed", "attachment"]) {
+    assert.ok(!result.highlights.includes(noise), "noise word leaked: " + noise);
+  }
+});
+
 test("signing out clears the session", async () => {
   const out = await call("/auth/logout", { method: "POST", body: "{}" });
   assert.equal(out.status, 200);

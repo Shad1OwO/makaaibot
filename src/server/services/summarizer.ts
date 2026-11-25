@@ -1,4 +1,4 @@
-import type { Message, TextBasedChannel } from "discord.js";
+import { EmbedBuilder, type Message, type TextBasedChannel } from "discord.js";
 import { config } from "../config.js";
 
 export interface SummaryMessage {
@@ -240,4 +240,32 @@ export async function summarize(messages: SummaryMessage[], truncated: boolean):
 export function isAllowedChannel(channelId: string): boolean {
   if (config.summary.allowedChannelIds.length === 0) return true;
   return config.summary.allowedChannelIds.includes(channelId);
+}
+
+/** Relative "when" label used in the embed footer. */
+export function relativeWindow(iso: string, now = Date.now()): string {
+  const diff = Math.max(0, now - new Date(iso).getTime());
+  const minutes = Math.floor(diff / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return minutes + "m ago";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + "h ago";
+  return Math.floor(hours / 24) + "d ago";
+}
+
+/** The embed /summarize replies with. Kept separate so its shape can be tested. */
+export function buildSummaryEmbed(result: SummaryResult): EmbedBuilder {
+  const embed = new EmbedBuilder()
+    .setTitle("Summary of the last " + result.messageCount + (result.messageCount === 1 ? " message" : " messages"))
+    .setColor(0x45d6b1)
+    .setDescription(result.summary)
+    .setFooter({
+      text:
+        (result.engine === "ai" ? "AI summary" : "Local summary") +
+        " - " +
+        result.participantCount +
+        (result.participantCount === 1 ? " participant" : " participants") +
+        (result.from ? " - window " + relativeWindow(result.from) + " to now" : ""),
+    });
+  return embed;
 }
