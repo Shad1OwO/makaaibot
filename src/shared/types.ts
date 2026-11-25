@@ -182,6 +182,8 @@ export interface BotStatus {
   /** Which /summarize engine is active and where it points. */
   summarizer?: {
     engine: "ai" | "local";
+    /** Which wire format answers: an OpenAI-compatible endpoint or Google Gemini. */
+    provider: "openai" | "gemini";
     model: string | null;
     baseUrl: string | null;
     maxMessages: number;
@@ -199,6 +201,7 @@ export interface BotStatus {
   /** Whether /draw readings get an AI interpretation, and in which language. */
   tarot?: {
     interpretation: "ai" | "local";
+    provider: "openai" | "gemini";
     model: string | null;
     language: "th" | "en";
   };

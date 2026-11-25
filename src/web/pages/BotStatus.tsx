@@ -137,6 +137,9 @@ export function BotStatus() {
             <Chip tone={bot.data.summarizer.engine === "ai" ? "ok" : "warn"}>
               {bot.data.summarizer.engine === "ai" ? "AI" : "offline"}
             </Chip>
+            {bot.data.summarizer.engine === "ai" ? (
+              <Chip tone="neutral">{bot.data.summarizer.provider === "gemini" ? "Gemini" : "OpenAI-compatible"}</Chip>
+            ) : null}
             {bot.data.summarizer.model ? <Chip tone="neutral">{bot.data.summarizer.model}</Chip> : null}
             {bot.data.summarizer.baseUrl ? <Chip tone="neutral">{bot.data.summarizer.baseUrl}</Chip> : null}
             <Chip tone="neutral">
@@ -167,6 +170,9 @@ export function BotStatus() {
             <Chip tone={bot.data.tarot.interpretation === "ai" ? "ok" : "warn"}>
               {bot.data.tarot.interpretation === "ai" ? "AI" : "built-in meanings"}
             </Chip>
+            {bot.data.tarot.interpretation === "ai" ? (
+              <Chip tone="neutral">{bot.data.tarot.provider === "gemini" ? "Gemini" : "OpenAI-compatible"}</Chip>
+            ) : null}
             {bot.data.tarot.model ? <Chip tone="neutral">{bot.data.tarot.model}</Chip> : null}
             <Chip tone={bot.data.tarot.language === "th" ? "ok" : "neutral"}>
               {bot.data.tarot.language === "th" ? "ไทย (Thai)" : "English"}

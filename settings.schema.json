@@ -8,9 +8,21 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "provider": {
+          "type": "string",
+          "enum": [
+            "openai",
+            "gemini"
+          ],
+          "description": "openai = any OpenAI-compatible endpoint, gemini = Google generateContent"
+        },
         "baseUrl": {
           "type": "string",
           "description": "OpenAI-compatible base URL"
+        },
+        "geminiBaseUrl": {
+          "type": "string",
+          "description": "Gemini API base URL (default https://generativelanguage.googleapis.com/v1beta)"
         },
         "model": {
           "type": "string"

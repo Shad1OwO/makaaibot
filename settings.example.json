@@ -1,7 +1,9 @@
 {
   "$schema": "./settings.schema.json",
   "summarizer": {
+    "provider": "openai",
     "baseUrl": "https://api.openai.com/v1",
+    "geminiBaseUrl": "https://generativelanguage.googleapis.com/v1beta",
     "model": "gpt-4o-mini",
     "thinkingBudget": 0,
     "answerTokens": 2000,

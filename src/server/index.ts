@@ -1,5 +1,5 @@
 import { createApp } from "./app.js";
-import { config } from "./config.js";
+import { aiProviderWarnings, config } from "./config.js";
 import { db, migrate } from "./db/index.js";
 import { pruneSessions } from "./auth/session.js";
 import { ensureDemoMetaTable, seedDemoData } from "./demo/seed.js";
@@ -23,6 +23,7 @@ function describeAuthMode(): string {
 
 async function main(): Promise<void> {
   for (const warning of config.authModeWarnings) console.warn("[config] " + warning);
+  for (const warning of aiProviderWarnings) console.warn("[config] " + warning);
   migrate();
   ensureDemoMetaTable();
   pruneSessions();
@@ -36,17 +37,18 @@ async function main(): Promise<void> {
     console.log(`[api] CrabLouge listening on http://localhost:${config.port} ${config.demoMode ? "(demo mode)" : ""}`);
     console.log(`[api] panel sign-in: ${describeAuthMode()}`);
     const summary = summarizerInfo();
+    const providerLabel = summary.provider === "gemini" ? "Gemini" : "OpenAI-compatible";
     console.log(
       summary.engine === "ai"
-        ? `[api] /summarize: AI engine ${summary.model} @ ${summary.baseUrl} ` +
+        ? `[api] /summarize: AI engine ${summary.model} via ${providerLabel} @ ${summary.baseUrl} ` +
           `(thinking ${summary.thinkingBudget} + answer ${summary.answerTokens} tokens, from ${summary.source})`
-        : "[api] /summarize: offline engine (set SUMMARY_API_KEY for AI summaries)",
+        : "[api] /summarize: offline engine (set SUMMARY_API_KEY or GEMINI_API_KEY for AI summaries)",
     );
     const tarot = tarotInfo();
     console.log(
       tarot.interpretation === "ai"
-        ? `[api] /draw: AI interpretation via ${tarot.model} (${tarot.language === "th" ? "Thai" : "English"})`
-        : `[api] /draw: built-in card meanings (${tarot.language === "th" ? "Thai" : "English"}; set SUMMARY_API_KEY for AI interpretation)`,
+        ? `[api] /draw: AI interpretation via ${tarot.model} (${tarot.provider === "gemini" ? "Gemini" : "OpenAI-compatible"}, ${tarot.language === "th" ? "Thai" : "English"})`
+        : `[api] /draw: built-in card meanings (${tarot.language === "th" ? "Thai" : "English"}; set SUMMARY_API_KEY or GEMINI_API_KEY for AI interpretation)`,
     );
     if (config.sessionSecretGenerated) {
       console.warn("[api] SESSION_SECRET is unset - a random one was generated for this run (sessions reset on restart)");

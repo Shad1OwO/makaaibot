@@ -4,8 +4,12 @@ import path from "node:path";
 /** Shape of the optional settings.json file in the project root. */
 export interface CrabSettings {
   summarizer?: {
-    /** Provider base URL, e.g. https://api.openai.com/v1 */
+    /** "openai" (default) for any OpenAI-compatible endpoint, or "gemini". */
+    provider?: string;
+    /** OpenAI-compatible base URL, e.g. https://api.openai.com/v1 */
     baseUrl?: string;
+    /** Gemini API base URL, e.g. https://generativelanguage.googleapis.com/v1beta */
+    geminiBaseUrl?: string;
     model?: string;
     /** Token budget reserved for hidden reasoning/thinking (0 = provider default). */
     thinkingBudget?: number;

@@ -338,12 +338,14 @@ export async function interpretReading(
 /** What /draw will do right now - shown in the panel next to the summarizer engine. */
 export function tarotInfo(): {
   interpretation: "ai" | "local";
+  provider: "openai" | "gemini";
   model: string | null;
   language: TarotLanguage;
 } {
   const settings = config.summary;
   return {
     interpretation: settings.aiEnabled ? "ai" : "local",
+    provider: settings.provider,
     model: settings.aiEnabled ? settings.model : null,
     language: readingLanguage(),
   };

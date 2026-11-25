@@ -81,11 +81,24 @@ const authMode: "discord" | "password" | "trust" | "demo" =
           : "demo";
 /* --------------------------------------------------------------- summarizer */
 
+/** Which wire format and endpoint backs the AI features. */
+export type AiProvider = "openai" | "gemini";
+
+/**
+ * Misconfigurations worth saying out loud at boot.
+ *
+ * A silent fallback would leave the operator believing Gemini is answering when it is not,
+ * which is exactly the kind of quiet wrong result this project avoids elsewhere.
+ */
+export const aiProviderWarnings: string[] = [];
+
 /**
  * Provider settings are read on every call rather than frozen at import, so a running
  * process can be reconfigured (and tests can point at a fake endpoint safely).
  */
 export interface SummarizerSettings {
+  /** "openai" = any OpenAI-compatible /chat/completions endpoint; "gemini" = Google's generateContent. */
+  provider: AiProvider;
   apiKey: string;
   baseUrl: string;
   model: string;
@@ -124,8 +137,40 @@ export function summarySettings(): SummarizerSettings {
   const file = loadSettings(rootDir).summarizer ?? {};
   const envValue = (key: string) => trimValue(process.env[key]);
 
-  const baseUrl = (envValue("SUMMARY_BASE_URL") || file.baseUrl || "https://api.openai.com/v1").replace(/\/$/, "");
-  const model = envValue("SUMMARY_MODEL") || file.model || "gpt-4o-mini";
+  // Gemini is picked by an explicit AI_PROVIDER=gemini, by a GEMINI_API_KEY with no
+  // SUMMARY_API_KEY, or by a model name that only Gemini serves. Anything else stays on the
+  // OpenAI-compatible path it has always used.
+  const geminiKey = envValue("GEMINI_API_KEY") || envValue("GOOGLE_API_KEY");
+  const requestedProvider = (envValue("AI_PROVIDER") || String(file.provider ?? "")).toLowerCase();
+  const openAiModel = envValue("SUMMARY_MODEL") || file.model || "";
+  const geminiModel = envValue("GEMINI_MODEL") || (/^gemini[-.]/i.test(openAiModel) ? openAiModel : "");
+  // Gemini wins when it is asked for explicitly, when only a Gemini key exists, or when the
+  // model name itself is a Gemini one. The OpenAI-compatible path is otherwise untouched, so an
+  // existing setup never changes behaviour just by upgrading.
+  const wantsGemini =
+    requestedProvider === "gemini" ||
+    (requestedProvider !== "openai" && (Boolean(geminiModel) || (geminiKey !== "" && envValue("SUMMARY_API_KEY") === "")));
+  const provider: AiProvider = wantsGemini && geminiKey ? "gemini" : "openai";
+
+  // Say it once per distinct problem, not on every settings read.
+  if (requestedProvider === "gemini" && !geminiKey && !aiProviderWarnings.includes("gemini-no-key")) {
+    aiProviderWarnings.push("gemini-no-key");
+    aiProviderWarnings.push(
+      "AI_PROVIDER=gemini is set but GEMINI_API_KEY is empty - falling back to the OpenAI-compatible provider",
+    );
+  }
+  if (requestedProvider && requestedProvider !== "gemini" && requestedProvider !== "openai" && !aiProviderWarnings.includes("bad-provider")) {
+    aiProviderWarnings.push("bad-provider");
+    aiProviderWarnings.push('AI_PROVIDER="' + requestedProvider + '" is not a known provider (use openai or gemini) - auto-detecting');
+  }
+
+  // Each provider keeps its own base URL: a SUMMARY_BASE_URL pointing at a private OpenAI
+  // gateway must never be reused as a Gemini endpoint.
+  const openAiBase = envValue("SUMMARY_BASE_URL") || file.baseUrl || "https://api.openai.com/v1";
+  const geminiBase = envValue("GEMINI_BASE_URL") || file.geminiBaseUrl || "https://generativelanguage.googleapis.com/v1beta";
+  const baseUrl = (provider === "gemini" ? geminiBase : openAiBase).replace(/\/$/, "");
+  const model = provider === "gemini" ? geminiModel || "gemini-2.5-flash" : openAiModel || "gpt-4o-mini";
+  const apiKey = provider === "gemini" ? geminiKey : envValue("SUMMARY_API_KEY");
 
   const envThinking = num(envValue("SUMMARY_THINKING_BUDGET"));
   const fileThinking = num(file.thinkingBudget);
@@ -153,8 +198,6 @@ export function summarySettings(): SummarizerSettings {
   const requestTimeoutMs =
     Math.min(180_000, Math.max(5_000, (envTimeout ?? fileTimeout ?? 60) * 1000));
 
-  const apiKey = envValue("SUMMARY_API_KEY");
-
   // Report which source actually decided the numbers, not merely that env has keys.
   const fromEnv =
     envThinking !== null ||
@@ -165,11 +208,14 @@ export function summarySettings(): SummarizerSettings {
     Boolean(envValue("SUMMARY_BASE_URL")) ||
     Boolean(envValue("SUMMARY_MAX_MESSAGES")) ||
     Boolean(envValue("SUMMARY_ALLOWED_CHANNEL_IDS")) ||
+    Boolean(geminiKey) ||
+    Boolean(requestedProvider) ||
     envTimeout !== null;
   const fromFile = !fromEnv && Object.keys(file).length > 0;
   const source: SummarizerSettings["source"] = fromEnv ? "env" : fromFile ? "settings.json" : "defaults";
 
   return {
+    provider,
     apiKey,
     baseUrl,
     model,

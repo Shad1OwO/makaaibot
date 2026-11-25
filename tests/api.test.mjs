@@ -1320,6 +1320,392 @@ test("card names and spread labels are not English by accident", async () => {
   }
 });
 
+/* ------------------------------------------------------------------ gemini */
+
+function geminiEnv(extra = {}) {
+  // Every SUMMARY_* key is cleared, not just the ones a case sets: one case leaving
+  // SUMMARY_THINKING_BUDGET behind silently changes what the next case sends.
+  const keys = ["AI_PROVIDER", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_BASE_URL", "GOOGLE_API_KEY",
+    ...Object.keys(process.env).filter((key) => key.startsWith("SUMMARY_"))];
+  const saved = {};
+  for (const key of keys) saved[key] = process.env[key];
+  for (const key of keys) delete process.env[key];
+  Object.assign(process.env, extra);
+  return () => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  };
+}
+
+/** Fake Gemini endpoint: records the request and answers with a Gemini-shaped payload. */
+async function geminiServer(handler) {
+  const { createServer } = await import("node:http");
+  let last = null;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      const parsed = JSON.parse(body);
+      last = { url: req.url, headers: req.headers, body: parsed };
+      handler(req, res, parsed);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, port: server.address().port, last: () => last };
+}
+
+function geminiPayload(text, extra = {}) {
+  return JSON.stringify({
+    candidates: [{ content: { role: "model", parts: [{ text }] }, finishReason: "STOP" }],
+    usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40, thoughtsTokenCount: 0, totalTokenCount: 140 },
+    ...extra,
+  });
+}
+
+test("a Gemini key alone selects the Gemini provider", async () => {
+  const { summarySettings } = await import("../src/server/config.ts");
+
+  let restore = geminiEnv({});
+  try {
+    const none = summarySettings();
+    assert.equal(none.provider, "openai");
+    assert.equal(none.aiEnabled, false);
+  } finally { restore(); }
+
+  restore = geminiEnv({ GEMINI_API_KEY: "g-key" });
+  try {
+    const gemini = summarySettings();
+    assert.equal(gemini.provider, "gemini", "a Gemini key with no OpenAI key selects Gemini");
+    assert.equal(gemini.model, "gemini-2.5-flash", "Gemini gets its own default model");
+    assert.equal(gemini.baseUrl, "https://generativelanguage.googleapis.com/v1beta");
+    assert.equal(gemini.aiEnabled, true);
+  } finally { restore(); }
+
+  restore = geminiEnv({ SUMMARY_API_KEY: "sk-key" });
+  try {
+    assert.equal(summarySettings().provider, "openai", "an OpenAI key keeps the existing provider");
+  } finally { restore(); }
+
+  restore = geminiEnv({ SUMMARY_API_KEY: "sk-key", GEMINI_API_KEY: "g-key" });
+  try {
+    assert.equal(summarySettings().provider, "openai", "with both keys the existing provider wins unless asked");
+  } finally { restore(); }
+
+  restore = geminiEnv({ SUMMARY_API_KEY: "sk-key", GEMINI_API_KEY: "g-key", AI_PROVIDER: "gemini" });
+  try {
+    assert.equal(summarySettings().provider, "gemini", "AI_PROVIDER=gemini overrides both keys");
+  } finally { restore(); }
+
+  restore = geminiEnv({ SUMMARY_API_KEY: "sk-key", SUMMARY_MODEL: "gemini-2.5-pro", GEMINI_API_KEY: "g-key" });
+  try {
+    assert.equal(summarySettings().provider, "gemini", "a gemini-* model name selects Gemini");
+    assert.equal(summarySettings().model, "gemini-2.5-pro");
+  } finally { restore(); }
+
+  // A custom OpenAI gateway must never be reused as a Gemini endpoint.
+  restore = geminiEnv({ GEMINI_API_KEY: "g-key", SUMMARY_BASE_URL: "https://gateway.local/v1" });
+  try {
+    assert.equal(summarySettings().baseUrl, "https://generativelanguage.googleapis.com/v1beta");
+  } finally { restore(); }
+
+  restore = geminiEnv({ GEMINI_API_KEY: "g-key", GEMINI_BASE_URL: "https://proxy.local/v1beta" });
+  try {
+    assert.equal(summarySettings().baseUrl, "https://proxy.local/v1beta", "GEMINI_BASE_URL overrides the default");
+  } finally { restore(); }
+});
+
+test("a Gemini call uses generateContent, the key header and Gemini's body shape", async () => {
+  const fake = await geminiServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(geminiPayload("คำตอบจากเจมินี"));
+  });
+  const restore = geminiEnv({
+    GEMINI_API_KEY: "g-key",
+    GEMINI_MODEL: "gemini-2.5-flash",
+    GEMINI_BASE_URL: "http://127.0.0.1:" + fake.port + "/v1beta",
+  });
+
+  try {
+    const { askModel } = await import("../src/server/services/ai.ts");
+    const attempt = await askModel({ system: "SYSTEM", user: "USER", maxTokens: 2000, temperature: 0.7 }, "test");
+    assert.equal(attempt.text, "คำตอบจากเจมินี");
+    assert.equal(attempt.error, null);
+
+    const sent = fake.last();
+    assert.equal(sent.url, "/v1beta/models/gemini-2.5-flash:generateContent");
+    assert.equal(sent.headers["x-goog-api-key"], "g-key", "Gemini authenticates with a header, not a query");
+    assert.equal(sent.headers.authorization, undefined, "no Bearer header is sent to Gemini");
+    assert.ok(!String(sent.url).includes("key="), "the key must never appear in the URL");
+    assert.deepEqual(Object.keys(sent.body).sort(), ["contents", "generationConfig", "systemInstruction"]);
+    assert.equal(sent.body.systemInstruction.parts[0].text, "SYSTEM");
+    assert.equal(sent.body.contents[0].parts[0].text, "USER");
+    assert.equal(sent.body.generationConfig.maxOutputTokens, 2000);
+    assert.equal(sent.body.generationConfig.temperature, 0.7);
+  } finally {
+    restore();
+    fake.server.close();
+  }
+});
+
+test("Gemini thinking parts are never shown to the user", async () => {
+  const fake = await geminiServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      candidates: [{ content: { parts: [
+        { text: "internal reasoning that must stay hidden", thought: true },
+        { text: "the actual answer" },
+        { text: "more reasoning", thought: true },
+        { text: " and the rest of it" },
+      ] }, finishReason: "STOP" }],
+      usageMetadata: { candidatesTokenCount: 40, thoughtsTokenCount: 25 },
+    }));
+  });
+  const restore = geminiEnv({ GEMINI_API_KEY: "g-key", GEMINI_BASE_URL: "http://127.0.0.1:" + fake.port + "/v1beta" });
+
+  try {
+    const { askModel } = await import("../src/server/services/ai.ts");
+    const attempt = await askModel({ system: "s", user: "u", maxTokens: 1000 }, "test");
+    assert.equal(attempt.text, "the actual answer and the rest of it", "only non-thought parts are returned");
+    assert.ok(!attempt.text.includes("reasoning"));
+    assert.equal(attempt.detail.reasoningTokens, 25);
+    assert.equal(attempt.detail.completionTokens, 40);
+    assert.equal(attempt.detail.finishReason, "STOP");
+  } finally {
+    restore();
+    fake.server.close();
+  }
+});
+
+test("Gemini thinking config follows the model family", async () => {
+  const { createServer } = await import("node:http");
+  let lastBody = null;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      lastBody = JSON.parse(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(geminiPayload("ok"));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = "http://127.0.0.1:" + server.address().port + "/v1beta";
+
+  const cases = [
+    // 2.5 Flash thinks dynamically by default; an explicit 0 keeps the answer affordable.
+    { model: "gemini-2.5-flash", env: {}, expect: { thinkingBudget: 0 } },
+    { model: "gemini-2.5-flash", env: { SUMMARY_THINKING_BUDGET: "1024" }, expect: { thinkingBudget: 1024 } },
+    // 2.5 Pro rejects a zero budget, so nothing is sent when no budget is configured.
+    { model: "gemini-2.5-pro", env: {}, expect: undefined },
+    { model: "gemini-2.5-pro", env: { SUMMARY_THINKING_BUDGET: "2048" }, expect: { thinkingBudget: 2048 } },
+    // Gemini 3 uses thinkingLevel, and "minimal" is not valid outside Flash.
+    { model: "gemini-3-flash-preview", env: { SUMMARY_REASONING_EFFORT: "high" }, expect: { thinkingLevel: "HIGH" } },
+    { model: "gemini-3-flash-preview", env: { SUMMARY_REASONING_EFFORT: "minimal" }, expect: { thinkingLevel: "LOW" } },
+  ];
+
+  try {
+    for (const item of cases) {
+      const restore = geminiEnv({
+        GEMINI_API_KEY: "g-key",
+        GEMINI_MODEL: item.model,
+        GEMINI_BASE_URL: base,
+        ...item.env,
+      });
+      try {
+        const { chatCompletion } = await import("../src/server/services/ai.ts");
+        await chatCompletion({ system: "s", user: "u", maxTokens: 1500 });
+        assert.deepEqual(
+          lastBody.generationConfig.thinkingConfig,
+          item.expect,
+          item.model + " with " + JSON.stringify(item.env) + " must send " + JSON.stringify(item.expect),
+        );
+        assert.equal(lastBody.generationConfig.maxOutputTokens, 1500);
+      } finally { restore(); }
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("a misconfigured provider is reported instead of silently falling back", async () => {
+  const { aiProviderWarnings } = await import("../src/server/config.ts");
+  aiProviderWarnings.length = 0;
+
+  let restore = geminiEnv({ AI_PROVIDER: "gemini" });
+  try {
+    const { summarySettings } = await import("../src/server/config.ts");
+    assert.equal(summarySettings().provider, "openai", "no key means no Gemini");
+    assert.ok(
+      aiProviderWarnings.some((line) => /GEMINI_API_KEY is empty/.test(line)),
+      "asking for Gemini without a key must warn, got: " + JSON.stringify(aiProviderWarnings),
+    );
+    // Reading again must not queue the same warning twice.
+    const before = aiProviderWarnings.length;
+    summarySettings();
+    assert.equal(aiProviderWarnings.length, before, "the warning is reported once");
+  } finally { restore(); }
+
+  aiProviderWarnings.length = 0;
+  restore = geminiEnv({ AI_PROVIDER: "gemeni" });
+  try {
+    const { summarySettings } = await import("../src/server/config.ts");
+    summarySettings();
+    assert.ok(
+      aiProviderWarnings.some((line) => /not a known provider/.test(line)),
+      "a typo must be called out, got: " + JSON.stringify(aiProviderWarnings),
+    );
+  } finally { restore(); aiProviderWarnings.length = 0; }
+});
+
+test("Gemini provider errors, safety blocks and burnt budgets are reported", async () => {
+  const { createServer } = await import("node:http");
+  let mode = "error";
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      if (mode === "error") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      if (mode === "blocked") {
+        res.end(JSON.stringify({
+          promptFeedback: { blockReason: "SAFETY", blockReasonMessage: "blocked by safety filters" },
+          usageMetadata: { candidatesTokenCount: 0 },
+        }));
+        return;
+      }
+      res.end(JSON.stringify({
+        candidates: [{ content: { parts: [] }, finishReason: "MAX_TOKENS" }],
+        usageMetadata: { candidatesTokenCount: 0, thoughtsTokenCount: 50 },
+      }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const restore = geminiEnv({ GEMINI_API_KEY: "g-key", GEMINI_BASE_URL: "http://127.0.0.1:" + server.address().port + "/v1beta" });
+
+  try {
+    const { chatCompletion } = await import("../src/server/services/ai.ts");
+
+    mode = "error";
+    const badKey = await chatCompletion({ system: "s", user: "u", maxTokens: 100 });
+    assert.equal(badKey.text, null);
+    assert.match(badKey.error, /HTTP 400/);
+    assert.match(badKey.error, /API key not valid/i);
+    assert.equal(badKey.detail.status, 400);
+
+    mode = "blocked";
+    const blocked = await chatCompletion({ system: "s", user: "u", maxTokens: 100 });
+    assert.equal(blocked.text, null);
+    assert.match(blocked.error, /blocked this prompt/i);
+    assert.match(blocked.error, /SAFETY/);
+
+    mode = "burnt";
+    const burnt = await chatCompletion({ system: "s", user: "u", maxTokens: 100 });
+    assert.equal(burnt.text, null);
+    assert.match(burnt.error, /output tokens on reasoning/);
+    assert.equal(burnt.detail.reasoningTokens, 50);
+  } finally {
+    restore();
+    server.close();
+  }
+});
+
+test("a Gemini model that burns its budget on thinking is retried with more tokens", async () => {
+  const { createServer } = await import("node:http");
+  let calls = 0;
+  let lastBody = null;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      lastBody = JSON.parse(body);
+      calls += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      if (calls === 1) {
+        res.end(JSON.stringify({
+          candidates: [{ content: { parts: [] }, finishReason: "MAX_TOKENS" }],
+          usageMetadata: { candidatesTokenCount: 0, thoughtsTokenCount: 150 },
+        }));
+      } else {
+        res.end(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "ตอบแล้ว" }] }, finishReason: "STOP" }],
+          usageMetadata: { candidatesTokenCount: 20, thoughtsTokenCount: 30 },
+        }));
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const restore = geminiEnv({ GEMINI_API_KEY: "g-key", GEMINI_BASE_URL: "http://127.0.0.1:" + server.address().port + "/v1beta" });
+
+  try {
+    const { askModel } = await import("../src/server/services/ai.ts");
+    const attempt = await askModel({ system: "s", user: "u", maxTokens: 200 }, "test");
+    assert.equal(calls, 2, "the reasoning recovery must fire for Gemini exactly like for OpenAI");
+    assert.equal(lastBody.generationConfig.maxOutputTokens, 400, "the retry doubles the budget");
+    assert.equal(attempt.text, "ตอบแล้ว");
+    // Doubling the budget is useless while thinking is pinned off - the retry must lift that too.
+    assert.equal(lastBody.generationConfig.thinkingConfig.thinkingBudget, -1, "the retry lets Gemini think");
+  } finally {
+    restore();
+    server.close();
+  }
+});
+
+test("/summarize and /draw both use Gemini when it is the configured provider", async () => {
+  const fake = await geminiServer((_req, res, body) => {
+    const system = body.systemInstruction.parts[0].text;
+    const isTarot = /ทาโรต์/.test(system);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(geminiPayload(isTarot
+      ? "ไพ่จักรพรรดินีบอกว่าควรบำรุงของเดิมก่อน\n\nสรุป: ยังไม่ต้องเปิดเพิ่ม"
+      : "- ทีมคุยเรื่องดีพลอย และเลื่อนขึ้นพรุ่งนี้"));
+  });
+  const restore = geminiEnv({
+    GEMINI_API_KEY: "g-key",
+    GEMINI_BASE_URL: "http://127.0.0.1:" + fake.port + "/v1beta",
+  });
+
+  try {
+    const { summarize } = await import("../src/server/services/summarizer.ts");
+    const { interpretReading, SPREADS } = await import("../src/server/services/tarot.ts");
+    const now = Date.now();
+    const summary = await summarize(
+      [
+        { author: "Anan", content: "deploy ล้มอีกแล้ว", createdAt: new Date(now - 60000).toISOString(), attachments: 0, isBot: false },
+        { author: "Beam", content: "เลื่อนขึ้นพรุ่งนี้ดีไหม", createdAt: new Date(now).toISOString(), attachments: 0, isBot: false },
+      ],
+      false,
+      { channelName: "dev" },
+    );
+    assert.equal(summary.engine, "ai", "the summary must come from Gemini, not the offline engine");
+    assert.match(summary.summary, /ดีพลอย/);
+
+    const reading = await interpretReading(
+      SPREADS[0],
+      [{ position: 1, card: { id: "empress", name: "The Empress", suit: null, rank: null }, reversed: false }],
+      "ควรเปิดเซิร์ฟเวอร์เพิ่มไหม",
+      "th",
+    );
+    assert.equal(reading.engine, "ai");
+    assert.match(reading.text, /[\u0E00-\u0E7F]/);
+  } finally {
+    restore();
+    fake.server.close();
+  }
+});
+
+test("the panel reports which provider answers", async () => {
+  const out = await call("/api/system/bot");
+  assert.equal(out.status, 200);
+  assert.ok(["openai", "gemini"].includes(out.body.summarizer.provider));
+  assert.ok(["openai", "gemini"].includes(out.body.tarot.provider));
+  assert.equal(out.body.tarot.provider, out.body.summarizer.provider, "both commands share one provider");
+});
+
 test("bot status reports the /draw interpretation engine", async () => {
   const out = await call("/api/system/bot");
   assert.equal(out.status, 200);

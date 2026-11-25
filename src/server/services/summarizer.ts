@@ -293,6 +293,8 @@ export async function summarize(
 /** What /summarize will do right now - shown in the panel and the boot log. */
 export function summarizerInfo(): {
   engine: "ai" | "local";
+  /** Which wire format answers: an OpenAI-compatible endpoint or Gemini. */
+  provider: "openai" | "gemini";
   model: string | null;
   baseUrl: string | null;
   maxMessages: number;
@@ -306,6 +308,7 @@ export function summarizerInfo(): {
   const settings = config.summary;
   return {
     engine: settings.aiEnabled ? "ai" : "local",
+    provider: settings.provider,
     model: settings.aiEnabled ? settings.model : null,
     baseUrl: settings.aiEnabled ? settings.baseUrl : null,
     maxMessages: settings.maxMessages,

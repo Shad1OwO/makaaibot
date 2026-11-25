@@ -175,17 +175,17 @@ current channel, then summarises them.
 
 Two engines:
 
-- **AI** (used whenever `SUMMARY_API_KEY` is set) - the whole conversation is sent to any OpenAI-compatible
-  `/chat/completions` endpoint (`SUMMARY_BASE_URL`, `SUMMARY_MODEL`) with a prompt that asks for what the members
-  were *discussing*: topics, decisions, open questions, promised actions. It writes in the language the members
-  used (Thai stays Thai), merges consecutive messages per author, and ignores bot chatter when humans spoke.
+- **AI** (used whenever an API key is set) - the whole conversation is sent to the configured provider (see
+  [AI providers](#ai-providers)) with a prompt that asks for what the members were *discussing*: topics, decisions,
+  open questions, promised actions. It writes in the language the members used (Thai stays Thai), merges consecutive
+  messages per author, and ignores bot chatter when humans spoke.
 - **Offline** - with no key, or if the provider errors/times out, a built-in extractive summarizer answers instead:
   participant counts, recurring keywords and the highest-scoring lines. **No message ever leaves the machine in
   this mode.** When it answers because the AI failed, the embed footer says `Offline summary (AI failed)` plus the
   provider error, so a green-looking summary can never be mistaken for an AI one.
 
-The API prints which engine is active on boot (`/summarize: AI engine <model> @ <url>`), and the panel's
-**Bot status** page shows the same.
+The API prints which engine is active on boot (`/summarize: AI engine <model> via <provider> @ <url>`), and the
+panel's **Bot status** page shows the same.
 
 When the provider fails, the console explains why instead of just degrading quietly:
 
@@ -195,6 +195,61 @@ When the provider fails, the console explains why instead of just degrading quie
 [summary] provider body: {"error":{"code":"invalid_api_key","message":"[code=invalid_api_key] api key not found",...}}
 ```
 
+### AI providers
+
+`/summarize` and `/draw` share one provider. Two wire formats are supported, and both commands switch together:
+
+| `AI_PROVIDER` | Wire format | Key | Notes |
+| --- | --- | --- | --- |
+| `openai` (default) | `POST <baseUrl>/chat/completions` | `SUMMARY_API_KEY` | Any OpenAI-compatible endpoint: OpenAI, DeepSeek, Ollama, vLLM, a private gateway |
+| `gemini` | `POST <baseUrl>/models/<model>:generateContent` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Google's native API (default `gemini-2.5-flash`) |
+
+**Selection order** - the existing setup never changes unless you ask it to:
+
+1. `AI_PROVIDER` wins when set (`openai` or `gemini`)
+2. a `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) with **no** `SUMMARY_API_KEY` selects Gemini
+3. a `SUMMARY_MODEL`/`GEMINI_MODEL` starting with `gemini` selects Gemini
+4. otherwise the OpenAI-compatible path is used
+
+```dotenv
+# Option A - OpenAI-compatible (unchanged)
+SUMMARY_API_KEY=sk-...
+SUMMARY_BASE_URL=https://api.openai.com/v1
+SUMMARY_MODEL=gpt-4o-mini
+
+# Option B - Gemini (this key alone is enough)
+GEMINI_API_KEY=AIza...
+GEMINI_MODEL=gemini-2.5-flash          # optional, this is the default
+GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta   # optional
+```
+
+Each provider keeps its own base URL, so a `SUMMARY_BASE_URL` pointing at a private gateway is never reused as a
+Gemini endpoint. The key is sent as an `x-goog-api-key` header, never in the URL, so it cannot end up in a log line.
+
+The two providers are handled by the same code path in [src/server/services/ai.ts](src/server/services/ai.ts):
+clipping, retries, the reasoning-budget recovery and the failure diagnostics are identical, and only the wire format
+differs.
+
+| Concern | OpenAI-compatible | Gemini |
+| --- | --- | --- |
+| Auth | `Authorization: Bearer` | `x-goog-api-key` header |
+| Output cap | `max_tokens` | `generationConfig.maxOutputTokens` |
+| Thinking knob | `reasoning_effort` | `thinkingConfig.thinkingBudget` (2.5 family) / `thinkingLevel` (Gemini 3) |
+| Hidden reasoning | `reasoning_content` | `parts[]` marked `thought: true` (dropped, never shown) |
+| Reasoning tokens | `completion_tokens_details.reasoning_tokens` | `usageMetadata.thoughtsTokenCount` |
+| Safety blocks | provider error message | `promptFeedback.blockReason` reported by name |
+
+Gemini thinking is billed against `maxOutputTokens`, so the same trap applies: a model can spend the whole budget
+thinking and return nothing. Handling is family-specific because the API is:
+
+- **2.5 Flash / Flash Lite** - thinking is explicitly set to `0` when `SUMMARY_THINKING_BUDGET` is `0`, so the
+  visible answer always has the whole budget.
+- **Gemini 3** - `thinkingLevel` is sent instead (`minimal` is downgraded to `low`, which every Gemini 3 model accepts).
+- **2.5 Pro** - nothing is sent unless you configure a budget, because it rejects `thinkingBudget: 0`.
+
+If a model still burns the budget on thinking, the retry **both doubles the tokens and lifts the thinking cap** -
+doubling alone would repeat the same condition and fail again.
+
 ### Thinking budget
 
 Reasoning models spend hidden "thinking" tokens before writing the answer. CrabLouge splits the budget so the
@@ -202,7 +257,7 @@ thinking can never starve the reply:
 
 | Setting | Env | `settings.json` | Meaning |
 | --- | --- | --- | --- |
-| Thinking budget | `SUMMARY_THINKING_BUDGET` | `summarizer.thinkingBudget` | Tokens reserved for hidden reasoning (`0` = provider default) |
+| Thinking budget | `SUMMARY_THINKING_BUDGET` | `summarizer.thinkingBudget` | Tokens reserved for hidden reasoning (`0` = provider default, or off on Gemini 2.5 Flash) |
 | Answer tokens | `SUMMARY_ANSWER_TOKENS` | `summarizer.answerTokens` | Tokens reserved for the visible answer |
 | Reasoning effort | `SUMMARY_REASONING_EFFORT` | `summarizer.reasoningEffort` | Optional hint: `minimal`, `low`, `medium`, `high` |
 | Legacy total | `SUMMARY_MAX_TOKENS` | `summarizer.maxTokens` | Single total budget, used only when the split is absent |
@@ -240,8 +295,8 @@ Verified against a live reasoning model: with the split in place a 25-message co
 `thinking=0, answer=2000` (5.2s) and again at `thinking=128, answer=1500` (6.6s) with no empty completion.
 
 Guardrails: 30-second cooldown per channel, count clamped to 2-500, `SUMMARY_ALLOWED_CHANNEL_IDS` can restrict it to
-specific channels, a 45-second hard timeout, one retry on transient provider errors, and `private:true` keeps the
-result ephemeral. Requires the
+specific channels, a hard deadline derived from `SUMMARY_REQUEST_TIMEOUT_SECONDS`, one retry on transient provider
+errors, and `private:true` keeps the result ephemeral. Requires the
 **Read Message History** permission (already in the invite link).
 
 ### /draw
@@ -255,8 +310,8 @@ Calls `OURTAROT_API_KEY`-protected `https://ourtarot.vercel.app/api/draw` in the
 standard 78-card tarot deck. Four spreads are built in: one card, Past/Present/Future, a 5-card cross and a 7-card
 horseshoe. `private:true` keeps the reading ephemeral.
 
-The drawn cards are then **interpreted by the same AI provider `/summarize` uses** (`SUMMARY_API_KEY`,
-`SUMMARY_BASE_URL`, `SUMMARY_MODEL`). The embed shows the cards first, then a `คำทำนาย` (Interpretation) field: one
+The drawn cards are then **interpreted by the same AI provider `/summarize` uses** - OpenAI-compatible or Gemini
+(see [AI providers](#ai-providers)). The embed shows the cards first, then a `คำทำนาย` (Interpretation) field: one
 short paragraph per position that ties the card to *that* position, followed by a direct answer to the question.
 Long spreads spill into a second `คำทำนาย (ต่อ)` field instead of being cut off mid-sentence.
 
@@ -298,7 +353,7 @@ the reasoning-budget recovery and the console diagnostics are identical for both
 
 If the provider is down, **the cards are still posted** with a built-in meanings table (all 22 majors spelled out,
 minors composed from rank + suit) and the footer says `built-in meanings (AI failed)` - a fallback reading is never
-presented as an AI one.
+presented as an AI one. The same applies when a model ignores the language instruction and answers in English.
 
 ```dotenv
 OURTAROT_API_KEY=your-key
@@ -401,6 +456,24 @@ silently falling back to Discord sign-in.
 
 See [.env.example](.env.example). Every value is optional; with no Discord credentials the app boots in
 demo mode. `SESSION_SECRET` should be set in production - otherwise a random one is generated per boot.
+
+AI (`/summarize` + `/draw`). Set **one** of the two key groups; with neither, both commands use their offline engines.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `AI_PROVIDER` | auto | `openai` or `gemini`; overrides the auto-detection below |
+| `SUMMARY_API_KEY` | - | Key for any OpenAI-compatible endpoint |
+| `SUMMARY_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL |
+| `SUMMARY_MODEL` | `gpt-4o-mini` | Model name sent to that endpoint |
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | - | Google Gemini key; setting only this switches the bot to Gemini |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | Gemini API base |
+| `SUMMARY_THINKING_BUDGET` | `0` | Tokens reserved for hidden reasoning (`0` disables thinking on Gemini 2.5 Flash) |
+| `SUMMARY_ANSWER_TOKENS` | `2000` | Tokens reserved for the visible answer |
+| `SUMMARY_REASONING_EFFORT` | - | `minimal` / `low` / `medium` / `high` where the provider honours it |
+| `SUMMARY_REQUEST_TIMEOUT_SECONDS` | `60` | Per-request timeout, never retried |
+| `SUMMARY_MAX_MESSAGES` | `200` | How many previous messages `/summarize` may read |
+| `SUMMARY_ALLOWED_CHANNEL_IDS` | - | Comma-separated channel ids where `/summarize` is permitted |
 
 ## Security notes
 
