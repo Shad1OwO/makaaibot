@@ -185,6 +185,16 @@ to 5 failed attempts per 10 minutes per IP. `PANEL_PASSWORD` accepts a plain str
 
 Session cookies are still HMAC-signed and `httpOnly` in every mode; local logins simply carry no Discord token.
 
+On boot the API prints the active mode, so a mis-set `.env` is visible immediately:
+
+```text
+[api] CrabLouge listening on http://localhost:4310
+[api] panel sign-in: password mode (PANEL_PASSWORD)
+```
+
+Unknown `AUTH_MODE` values and `AUTH_MODE=password` without a password print a `[config]` warning instead of
+silently falling back to Discord sign-in.
+
 ## Scripts
 
 | Command | Description |

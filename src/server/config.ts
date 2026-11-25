@@ -31,9 +31,24 @@ const trustAllowRemote = bool(process.env.PANEL_TRUST_ALLOW_REMOTE);
  *  - demo     : no Discord, sample data
  */
 const explicitAuthMode = trimValue(process.env.AUTH_MODE).toLowerCase();
+const authModeWarnings: string[] = [];
+if (
+  explicitAuthMode &&
+  explicitAuthMode !== "password" &&
+  explicitAuthMode !== "trust" &&
+  explicitAuthMode !== "discord" &&
+  explicitAuthMode !== "demo"
+) {
+  authModeWarnings.push(
+    `AUTH_MODE="${explicitAuthMode}" is not a known mode (use discord, password, trust or demo) - falling back to auto-detect`,
+  );
+}
+if (explicitAuthMode === "password" && !panelPassword) {
+  authModeWarnings.push("AUTH_MODE=password is set but PANEL_PASSWORD is empty - the panel would have no usable password");
+}
 const authMode: "discord" | "password" | "trust" | "demo" =
-  explicitAuthMode === "password" || explicitAuthMode === "trust" || explicitAuthMode === "discord"
-    ? explicitAuthMode
+  explicitAuthMode === "password" || explicitAuthMode === "trust" || explicitAuthMode === "discord" || explicitAuthMode === "demo"
+    ? (explicitAuthMode as "discord" | "password" | "trust" | "demo")
     : trustLocal
       ? "trust"
       : panelPassword
@@ -66,6 +81,7 @@ export const config = {
   authMode,
   panelPassword,
   trustAllowRemote,
+  authModeWarnings,
   /** True when a shared password guards the panel. */
   passwordMode: authMode === "password" && Boolean(panelPassword),
   /** True when the panel is open without any sign-in (loopback only). */
