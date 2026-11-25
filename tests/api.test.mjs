@@ -499,6 +499,65 @@ test("password login is rejected when the panel uses discord mode", async () => 
   });
 });
 
+test("local summarizer reports participants, keywords and key lines", async () => {
+  const { summarizeLocally } = await import("../src/server/services/summarizer.ts");
+  const base = Date.now() - 600_000;
+  const messages = [
+    { author: "Tidecaller", content: "Staging build is failing on the migration step.", createdAt: new Date(base).toISOString(), attachments: 0, isBot: false },
+    { author: "Harbor Light", content: "Right, the staging database is out of sync.", createdAt: new Date(base + 60_000).toISOString(), attachments: 0, isBot: false },
+    { author: "Saltwater Jo", content: "I reset staging, migration step passed.", createdAt: new Date(base + 120_000).toISOString(), attachments: 0, isBot: false },
+    { author: "CrabLouge", content: "[bot notice] deploy finished", createdAt: new Date(base + 180_000).toISOString(), attachments: 0, isBot: true },
+  ];
+  const result = summarizeLocally(messages, false);
+  assert.equal(result.engine, "local");
+  assert.equal(result.messageCount, 4);
+  assert.equal(result.participantCount, 4);
+  assert.ok(result.summary.includes("4 messages"));
+  assert.ok(result.highlights.includes("staging"), "repeated topic should surface as a keyword");
+  assert.ok(result.summary.includes("Key lines"));
+  assert.equal(result.from, messages[0].createdAt);
+  assert.equal(result.to, messages[3].createdAt);
+});
+
+test("summarizer handles empty and single-message windows", async () => {
+  const { summarizeLocally } = await import("../src/server/services/summarizer.ts");
+  const empty = summarizeLocally([], false);
+  assert.equal(empty.messageCount, 0);
+  assert.equal(empty.from, null);
+  const single = summarizeLocally(
+    [{ author: "Solo", content: "Only one message here.", createdAt: new Date().toISOString(), attachments: 0, isBot: false }],
+    true,
+  );
+  assert.equal(single.messageCount, 1);
+  assert.equal(single.participantCount, 1);
+  assert.ok(single.truncated, "truncation flag must be preserved");
+});
+
+test("summarize count is clamped to the configured window", async () => {
+  const { parseMessageCount, SUMMARY_LIMITS } = await import("../src/server/services/summarizer.ts");
+  assert.equal(parseMessageCount(0), SUMMARY_LIMITS.min);
+  assert.equal(parseMessageCount(1), SUMMARY_LIMITS.min);
+  assert.equal(parseMessageCount(10), 10);
+  assert.equal(parseMessageCount(999), SUMMARY_LIMITS.max);
+  assert.equal(parseMessageCount(Number.NaN), 20);
+});
+
+test("channel allow-list gates the command", async () => {
+  const { isAllowedChannel } = await import("../src/server/services/summarizer.ts");
+  // No allow-list configured in the test environment -> everything allowed.
+  assert.equal(isAllowedChannel("123"), true);
+});
+
+test("the /summarize command is part of the registered catalogue", async () => {
+  const { buildCommands } = await import("../src/server/bot-commands.ts");
+  const commands = buildCommands();
+  const summarize = commands.find((command) => command.name === "summarize");
+  assert.ok(summarize, "/summarize must be registered");
+  const messages = summarize.options.find((option) => option.name === "messages");
+  assert.equal(messages.min_value, 2);
+  assert.equal(messages.max_value, 200);
+});
+
 test("signing out clears the session", async () => {
   const out = await call("/auth/logout", { method: "POST", body: "{}" });
   assert.equal(out.status, 200);

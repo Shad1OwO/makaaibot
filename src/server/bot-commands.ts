@@ -38,6 +38,23 @@ export function buildCommands() {
       .setDescription("Show a member's moderation history")
       .addUserOption((option) => option.setName("user").setDescription("Member to look up").setRequired(true)),
   );
+  const summarize = new SlashCommandBuilder()
+    .setName("summarize")
+    .setDescription("Read the previous messages in this channel and summarise them")
+    .addIntegerOption((option) =>
+      option
+        .setName("messages")
+        .setDescription("How many previous messages to read (2-200, default 20)")
+        .setMinValue(2)
+        .setMaxValue(200)
+        .setRequired(false),
+    )
+    .addBooleanOption((option) =>
+      option
+        .setName("private")
+        .setDescription("Only show the summary to you (default: post it in the channel)")
+        .setRequired(false),
+    );
   const crab = new SlashCommandBuilder().setName("crab").setDescription("CrabLouge control panel");
-  return [mod.toJSON(), crab.toJSON()];
+  return [mod.toJSON(), summarize.toJSON(), crab.toJSON()];
 }

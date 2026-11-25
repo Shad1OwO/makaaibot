@@ -9,6 +9,7 @@ import {
   type Interaction,
   ChannelType,
   DiscordAPIError,
+  EmbedBuilder,
   Events,
   GatewayIntentBits,
   MessageFlags,
@@ -23,6 +24,7 @@ import { demoChannels, demoGuildMeta, demoMember, demoMembers, demoRoles } from 
 import type { ChannelCreateInput, ChannelPatchInput, RoleCreateInput, RolePatchInput } from '../shared/schemas.js';
 import { demoStructure } from './demo/structure.js';
 import { handleReactionEvent } from './services/reactionRoles.js';
+import { collectMessages, isAllowedChannel, parseMessageCount, summarize, SUMMARY_LIMITS } from './services/summarizer.js';
 export * from './services/structure.js';
 import type { DiscordMember, GuildChannel, GuildRole, ModAction } from '../shared/types.js';
 
@@ -486,10 +488,98 @@ async function handleMod(interaction: ChatInputCommandInteraction): Promise<void
   );
 }
 
+const SUMMARY_TIMEOUT_MS = 45_000;
+
+/** Shared cooldown so a channel cannot be summarised repeatedly by one user. */
+const summaryCooldowns = new Map<string, number>();
+const SUMMARY_COOLDOWN_MS = 30_000;
+
+async function handleSummarize(interaction: ChatInputCommandInteraction): Promise<void> {
+  if (!interaction.inGuild()) {
+    await interaction.reply({ content: 'Run this inside a text channel in a server.', flags: MessageFlags.Ephemeral });
+    return;
+  }
+  const channel = interaction.channel;
+  if (!channel || !channel.isTextBased() || channel.isDMBased()) {
+    await interaction.reply({ content: 'This command only works in server text channels.', flags: MessageFlags.Ephemeral });
+    return;
+  }
+  if (!isAllowedChannel(channel.id)) {
+    await interaction.reply({
+      content: 'Summaries are limited to specific channels on this server.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const requested = parseMessageCount(interaction.options.getInteger('messages') ?? 20);
+  const isPrivate = interaction.options.getBoolean('private') ?? false;
+
+  const cooldownKey = interaction.guildId + ':' + channel.id;
+  const last = summaryCooldowns.get(cooldownKey) ?? 0;
+  if (Date.now() - last < SUMMARY_COOLDOWN_MS) {
+    const wait = Math.ceil((SUMMARY_COOLDOWN_MS - (Date.now() - last)) / 1000);
+    await interaction.reply({ content: 'Slow down - try again in ' + wait + 's.', flags: MessageFlags.Ephemeral });
+    return;
+  }
+  summaryCooldowns.set(cooldownKey, Date.now());
+
+  await interaction.deferReply({ flags: isPrivate ? MessageFlags.Ephemeral : undefined });
+
+  try {
+    const { messages, reachedStart } = await collectMessages(channel, interaction.id, requested);
+    if (messages.length < SUMMARY_LIMITS.min) {
+      await interaction.editReply({
+        content: 'Not enough readable messages above this command (need at least ' + SUMMARY_LIMITS.min + (reachedStart ? ' before the channel start' : '') + ').',
+      });
+      return;
+    }
+
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), SUMMARY_TIMEOUT_MS));
+    const result = await Promise.race([summarize(messages, reachedStart), timeout]);
+    if (!result) {
+      await interaction.editReply('The summarizer took too long. Try again with fewer messages.');
+      return;
+    }
+
+    const embed = new EmbedBuilder()
+      .setTitle('Summary of the last ' + result.messageCount + ' messages')
+      .setColor(0x45d6b1)
+      .setDescription(result.summary)
+      .setFooter({
+        text:
+          (result.engine === 'ai' ? 'AI summary' : 'Local summary') +
+          ' - ' + result.participantCount + (result.participantCount === 1 ? ' participant' : ' participants') +
+          (result.from ? ' - window ' + formatRelative(result.from) + ' to now' : ''),
+      });
+
+    await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
+  } catch (error) {
+    console.error('[bot] summarize failed:', error);
+    await interaction
+      .editReply('Could not summarise this channel: ' + (error instanceof Error ? error.message : 'unknown error'))
+      .catch(() => undefined);
+  }
+}
+
+function formatRelative(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const minutes = Math.round(diff / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return minutes + 'm ago';
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return hours + 'h ago';
+  return Math.round(hours / 24) + 'd ago';
+}
+
 async function handleInteraction(interaction: Interaction): Promise<void> {
   if (!interaction.isChatInputCommand()) return;
   if (interaction.commandName === 'mod') {
     await handleMod(interaction);
+    return;
+  }
+  if (interaction.commandName === 'summarize') {
+    await handleSummarize(interaction);
     return;
   }
   if (interaction.commandName === 'crab') {

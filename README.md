@@ -154,6 +154,36 @@ npm start                 # single port: serves the panel AND the API
 Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, and keep `SESSION_SECRET` stable
 (changing it invalidates every session). Global slash commands may take up to an hour to appear - use
 `DISCORD_DEV_GUILD_ID` to test instantly. Changing `DISCORD_BOT_TOKEN` requires a restart.
+## Slash commands
+
+| Command | What it does |
+| --- | --- |
+| `/mod member ban|kick|timeout|warn` | Moderate a member; every action is written to the same case log the panel shows |
+| `/mod history` | Check a member's active timeout case |
+| `/summarize messages:<2-200> private:<true|false>` | Read the previous messages in the channel and post a summary |
+| `/crab` | Link to the panel |
+
+### /summarize
+
+```text
+/summarize messages:50
+```
+
+Reads up to `messages` (default 20, max 500 via `SUMMARY_MAX_MESSAGES`) messages posted *before* the command in the
+current channel, then summarises them.
+
+Two engines:
+
+- **AI** - when `SUMMARY_API_KEY` is set, the transcript is sent to any OpenAI-compatible `/chat/completions`
+  endpoint (`SUMMARY_BASE_URL`, `SUMMARY_MODEL`) and the reply is posted as bullet points.
+- **Local** - with no key (or if the provider is down, too slow, or errors) a built-in extractive summarizer runs
+  offline: participant counts, recurring keywords and the highest-scoring lines. **No message ever leaves the
+  machine in this mode.**
+
+Guardrails: 30-second cooldown per channel, count clamped to 2-500, `SUMMARY_ALLOWED_CHANNEL_IDS` can restrict it to
+specific channels, a 45-second hard timeout, and `private:true` keeps the result ephemeral. Requires the
+**Read Message History** permission (already in the invite link).
+
 ## Panel access modes
 
 By default the panel asks you to sign in with Discord, because only Discord knows which servers that person may

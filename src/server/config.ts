@@ -56,6 +56,17 @@ const authMode: "discord" | "password" | "trust" | "demo" =
         : oauthConfigured
           ? "discord"
           : "demo";
+/* --------------------------------------------------------------- summarizer */
+
+const summaryApiKey = trimValue(process.env.SUMMARY_API_KEY || "");
+const summaryBaseUrl = trimValue(process.env.SUMMARY_BASE_URL) || "https://api.openai.com/v1";
+const summaryModel = trimValue(process.env.SUMMARY_MODEL) || "gpt-4o-mini";
+const summaryMaxMessages = Number(trimValue(process.env.SUMMARY_MAX_MESSAGES) || "200") || 200;
+const summaryAllowedChannels = trimValue(process.env.SUMMARY_ALLOWED_CHANNEL_IDS)
+  .split(",")
+  .map((value) => value.trim())
+  .filter(Boolean);
+
 const explicitDemo = process.env.DEMO_MODE === undefined || process.env.DEMO_MODE === ""
   ? null
   : bool(process.env.DEMO_MODE);
@@ -92,6 +103,16 @@ export const config = {
     botToken,
     redirectUri: trimValue(process.env.DISCORD_REDIRECT_URI) || "http://localhost:4310/auth/discord/callback",
     devGuildId: trimValue(process.env.DISCORD_DEV_GUILD_ID) || null,
+  },
+  summary: {
+    /** Empty key = the built-in extractive summarizer is used and no network call happens. */
+    apiKey: summaryApiKey,
+    baseUrl: summaryBaseUrl.replace(/\/$/, ""),
+    model: summaryModel,
+    maxMessages: Math.min(500, Math.max(10, summaryMaxMessages)),
+    allowedChannelIds: summaryAllowedChannels,
+    /** True when an LLM provider is configured. */
+    aiEnabled: Boolean(summaryApiKey),
   },
   webDist: path.resolve(rootDir, "dist/web"),
   version: "0.1.0",
