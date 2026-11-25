@@ -14,7 +14,6 @@ import {
   MessageFlags,
   Partials,
   PermissionFlagsBits,
-  SlashCommandBuilder,
 } from 'discord.js';
 import { config } from './config.js';
 import { bumpActivity } from './db/index.js';
@@ -23,6 +22,7 @@ import { demoChannels, demoGuildMeta, demoMember, demoMembers, demoRoles } from 
 import type { ChannelCreateInput, ChannelPatchInput, RoleCreateInput, RolePatchInput } from '../shared/schemas.js';
 import { demoStructure } from './demo/structure.js';
 import { handleReactionEvent } from './services/reactionRoles.js';
+import { buildCommands } from './bot-commands.js';
 import { buildSummaryEmbed, collectMessages, isAllowedChannel, parseMessageCount, relativeWindow, summarize, SUMMARY_LIMITS } from './services/summarizer.js';
 export * from './services/structure.js';
 import type { DiscordMember, GuildChannel, GuildRole, ModAction } from '../shared/types.js';
@@ -351,41 +351,6 @@ function parseDuration(input: string | null): number | null {
   const unit = match[2];
   const factor = unit === 's' ? 1 : unit === 'm' ? 60 : unit === 'h' ? 3600 : 86400;
   return value * factor;
-}
-
-function buildCommands() {
-  const mod = new SlashCommandBuilder().setName('mod').setDescription('Moderate a member of this server');
-  mod.addSubcommandGroup((group) => {
-    group.setName('member').setDescription('Take action against a member');
-    const actions = [
-      { name: 'ban' as const, label: 'Ban a member' },
-      { name: 'kick' as const, label: 'Kick a member' },
-      { name: 'timeout' as const, label: 'Time a member out' },
-      { name: 'warn' as const, label: 'Warn a member' },
-    ];
-    for (const action of actions) {
-      group.addSubcommand((sub) => {
-        const command = sub
-          .setName(action.name)
-          .setDescription(action.label)
-          .addUserOption((opt) => opt.setName('user').setDescription('Member to act on').setRequired(true))
-          .addStringOption((opt) => opt.setName('reason').setDescription('Reason for this action').setMaxLength(320));
-        if (action.name === 'timeout') {
-          command.addStringOption((opt) => opt.setName('duration').setDescription('Duration like 10m, 1h, 1d (default 10m)').setMaxLength(12));
-        }
-        return command;
-      });
-    }
-    return group;
-  });
-  mod.addSubcommand((sub) =>
-    sub
-      .setName('history')
-      .setDescription("Show a member's moderation history")
-      .addUserOption((opt) => opt.setName('user').setDescription('Member to look up').setRequired(true)),
-  );
-  const crab = new SlashCommandBuilder().setName('crab').setDescription('CrabLouge control panel');
-  return [mod.toJSON(), crab.toJSON()];
 }
 
 async function registerCommands(readyClient: Client): Promise<void> {

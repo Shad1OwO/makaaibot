@@ -607,6 +607,22 @@ test("keyword extraction ignores URLs and noise words", async () => {
   }
 });
 
+test("the registration path and the panel catalogue agree on every command", async () => {
+  // bot.ts used to keep its own stale copy of buildCommands(); the bot registered only
+  // /mod and /crab while the panel advertised /summarize. There must be exactly one source.
+  const { buildCommands } = await import("../src/server/bot-commands.ts");
+  const catalogue = buildCommands().map((command) => command.name).sort();
+  assert.deepEqual(catalogue, ["crab", "mod", "summarize"]);
+
+  const fs = await import("node:fs");
+  const botSource = fs.readFileSync(new URL("../src/server/bot.ts", import.meta.url), "utf8");
+  assert.ok(
+    !/function buildCommands\s*\(/.test(botSource),
+    "bot.ts must not define its own buildCommands - import the shared one instead",
+  );
+  assert.match(botSource, /import\s*\{\s*buildCommands\s*\}\s*from\s*['"]\.\/bot-commands\.js['"]/);
+});
+
 test("signing out clears the session", async () => {
   const out = await call("/auth/logout", { method: "POST", body: "{}" });
   assert.equal(out.status, 200);
