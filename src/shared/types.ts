@@ -179,6 +179,13 @@ export interface BotStatus {
   lastError: string | null;
   commands: { name: string; description: string }[];
   version: string;
+  /** Which /summarize engine is active and where it points. */
+  summarizer?: {
+    engine: "ai" | "local";
+    model: string | null;
+    baseUrl: string | null;
+    maxMessages: number;
+  };
 }
 
 export interface OverviewStats {

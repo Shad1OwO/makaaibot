@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Activity, Command, Link2, RefreshCw, Server, Terminal, Wifi, WifiOff } from "lucide-react";
+import { Activity, Cog, Command, Link2, RefreshCw, Server, Terminal, Wifi, WifiOff } from "lucide-react";
 import { api } from "../lib/api";
 import { useAsync, useInterval } from "../lib/hooks";
 import { useApp } from "../state/app";
@@ -121,6 +121,28 @@ export function BotStatus() {
           </div>
         </Panel>
       </div>
+
+      {bot.data?.summarizer ? (
+        <Panel className="mt-3 animate-rise">
+          <PanelHeader
+            title="/summarize engine"
+            hint={
+              bot.data.summarizer.engine === "ai"
+                ? "Conversations are read by the configured AI model."
+                : "No SUMMARY_API_KEY is set, so the offline extractive summarizer answers."
+            }
+            action={<Cog className="size-4 text-fg-dim" />}
+          />
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Chip tone={bot.data.summarizer.engine === "ai" ? "ok" : "warn"}>
+              {bot.data.summarizer.engine === "ai" ? "AI" : "offline"}
+            </Chip>
+            {bot.data.summarizer.model ? <Chip tone="neutral">{bot.data.summarizer.model}</Chip> : null}
+            {bot.data.summarizer.baseUrl ? <Chip tone="neutral">{bot.data.summarizer.baseUrl}</Chip> : null}
+            <Chip tone="neutral">max {bot.data.summarizer.maxMessages} messages</Chip>
+          </div>
+        </Panel>
+      ) : null}
 
       <Panel className="mt-3 animate-rise">
         <PanelHeader title="Slash commands" hint="Registered globally (or instantly to your dev guild when configured)." action={<Command className="size-4 text-fg-dim" />} />

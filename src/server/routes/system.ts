@@ -4,6 +4,7 @@ import { botStatusSnapshot, isLive, botGuildIds } from "../bot.js";
 import { demoSeedInfo, resetDemoData, seedDemoData } from "../demo/seed.js";
 import { requireDemoMode, requireSession } from "../middleware/guards.js";
 import { buildCommands } from "../bot-commands.js";
+import { summarizerInfo } from "../services/summarizer.js";
 import type { BotStatus } from "../../shared/types.js";
 
 export const systemRouter = Router();
@@ -25,6 +26,7 @@ systemRouter.get("/bot", (req, res) => {
     lastError: state.lastError,
     commands: buildCommands().map((command) => ({ name: command.name, description: command.description })),
     version: config.version,
+    summarizer: summarizerInfo(),
   };
   res.json({
     ...status,

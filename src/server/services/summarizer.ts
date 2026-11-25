@@ -22,6 +22,10 @@ export interface SummaryResult {
   /** Topics/keywords pulled out by the local engine. */
   highlights: string[];
   truncated: boolean;
+  /** Set when the AI provider was configured but failed. */
+  aiError?: string | null;
+  /** Why the offline engine answered, when it did. */
+  localBecause?: "ai_failed" | "no_api_key";
 }
 
 export const SUMMARY_LIMITS = {
@@ -172,30 +176,85 @@ export function summarizeLocally(messages: SummaryMessage[], truncated: boolean)
 /* ------------------------------------------------------------ AI provider */
 
 const SYSTEM_PROMPT = [
-  "You summarise Discord conversations for a server moderator.",
-  "Write 3-6 short bullet points: what was discussed, any decisions, any open questions or requests.",
-  "Be factual and neutral. Mention usernames only when useful.",
-  "Do not invent details. Do not add commentary, greetings or disclaimers.",
-  "Keep it under 1000 characters.",
+  "You are summarising a Discord server conversation for a member of staff.",
+  "Read the whole exchange and describe what the PEOPLE were discussing: the topics, any decisions they reached,",
+  "any questions left open, and any action someone promised to take.",
+  "Write 3-6 short bullet points. Prefer concrete details (names, versions, numbers) over adjectives.",
+  "Attribute something to a person only when it matters (who decided, who is doing the work).",
+  "Ignore bot messages, link previews and embeds unless a human is discussing them.",
+  "Never invent details, never greet the reader, never explain what you were asked to do.",
+  "Write in the same language the members used in this conversation.",
+  "Stay under 1100 characters.",
 ].join(" ");
+
+export interface SummaryContext {
+  channelName?: string;
+  guildName?: string;
+}
+
+/** Character budget so one wall of text cannot crowd out the conversation. */
+const TRANSCRIPT_LIMIT = 12_000;
+const PER_MESSAGE_LIMIT = 600;
+
+/**
+ * Build the model input. Consecutive messages from the same author are merged so the model
+ * sees one person talking instead of a flat list; bot chatter is dropped when humans spoke.
+ */
+export function buildTranscript(messages: SummaryMessage[]): { transcript: string; usedBotsOnly: boolean; omitted: number } {
+  const humans = messages.filter((message) => !message.isBot);
+  const usedBotsOnly = humans.length === 0;
+  const source = usedBotsOnly ? messages : humans;
+
+  const grouped: { author: string; lines: string[] }[] = [];
+  for (const message of source) {
+    const text =
+      message.content.length > PER_MESSAGE_LIMIT ? message.content.slice(0, PER_MESSAGE_LIMIT) + "..." : message.content;
+    const last = grouped[grouped.length - 1];
+    if (last && last.author === message.author) last.lines.push(text);
+    else grouped.push({ author: message.author, lines: [text] });
+  }
+
+  let blocks = grouped.map((group) =>
+    group.lines.length === 1 ? group.author + ": " + group.lines[0] : group.author + ": " + group.lines.join(" "),
+  );
+  let omitted = 0;
+  while (blocks.join("\n").length > TRANSCRIPT_LIMIT && blocks.length > 3) {
+    blocks = blocks.slice(1);
+    omitted += 1;
+  }
+  return { transcript: blocks.join("\n"), usedBotsOnly, omitted };
+}
 
 interface ChatCompletionResponse {
   choices?: { message?: { content?: string } }[];
   error?: { message?: string };
 }
 
-async function summarizeWithApi(messages: SummaryMessage[]): Promise<string | null> {
-  if (!config.summary.aiEnabled) return null;
-  const transcript = messages
-    .map((message) => message.author + ": " + (message.content.length > 400 ? message.content.slice(0, 400) + "..." : message.content))
-    .join("\n");
+export interface AiAttempt {
+  text: string | null;
+  error: string | null;
+}
+
+async function callProvider(messages: SummaryMessage[], context: SummaryContext): Promise<AiAttempt> {
+  const { transcript, usedBotsOnly, omitted } = buildTranscript(messages);
+  if (transcript.trim().length === 0) return { text: null, error: "No readable text in this window" };
+
+  const where = [context.guildName, context.channelName ? "#" + context.channelName : null].filter(Boolean).join(" ");
+  const scope = [
+    "Conversation: " + messages.length + " messages" + (where ? " from " + where : "") + ".",
+    usedBotsOnly ? "Every message here was posted by a bot, so summarise what the bots announced." : "",
+    omitted > 0 ? omitted + " older message groups were dropped to fit the context window." : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   const body = {
     model: config.summary.model,
-    temperature: 0.2,
-    max_tokens: 400,
+    temperature: 0.3,
+    max_tokens: 700,
     messages: [
       { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content: "Summarise the following " + messages.length + " messages:\n\n" + transcript },
+      { role: "user", content: scope + "\n\n" + transcript },
     ],
   };
 
@@ -213,27 +272,71 @@ async function summarizeWithApi(messages: SummaryMessage[]): Promise<string | nu
     });
     const payload = (await response.json().catch(() => null)) as ChatCompletionResponse | null;
     if (!response.ok) {
-      console.warn("[summary] provider error " + response.status + ": " + (payload?.error?.message ?? "unknown"));
-      return null;
+      const message = payload?.error?.message ?? "HTTP " + response.status;
+      return { text: null, error: String(message).slice(0, 200) };
     }
     const text = payload?.choices?.[0]?.message?.content?.trim();
-    if (!text) return null;
-    return text.length > 1024 ? text.slice(0, 1021) + "..." : text;
+    if (!text) return { text: null, error: "Provider returned an empty completion" };
+    return { text: text.length > 1200 ? text.slice(0, 1197) + "..." : text, error: null };
   } catch (error) {
-    console.warn("[summary] provider unreachable:", error instanceof Error ? error.message : error);
-    return null;
+    const message = error instanceof Error ? error.message : "request failed";
+    return {
+      text: null,
+      error: message === "This operation was aborted" ? "Provider timed out" : message.slice(0, 200),
+    };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-/** Summarise a transcript, falling back to the local engine if the provider fails. */
-export async function summarize(messages: SummaryMessage[], truncated: boolean): Promise<SummaryResult> {
+/** A transient failure (429, flaky network) should not drop the answer to the offline engine. */
+async function summarizeWithApi(messages: SummaryMessage[], context: SummaryContext): Promise<AiAttempt> {
+  if (!config.summary.aiEnabled) return { text: null, error: "No SUMMARY_API_KEY configured" };
+  const first = await callProvider(messages, context);
+  if (first.text || !isRetryable(first.error)) return first;
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  return callProvider(messages, context);
+}
+
+function isRetryable(error: string | null): boolean {
+  if (!error) return false;
+  return /timed out|fetch failed|ECONNRESET|502|503|504|429/i.test(error);
+}
+
+/**
+ * Summarise a transcript. The AI engine runs whenever it is configured; if the provider fails
+ * the offline engine still answers, but the caller is told why so the reply can say so instead
+ * of quietly pretending the AI summary ran.
+ */
+export async function summarize(
+  messages: SummaryMessage[],
+  truncated: boolean,
+  context: SummaryContext = {},
+): Promise<SummaryResult> {
   const local = summarizeLocally(messages, truncated);
-  if (!config.summary.aiEnabled || messages.length === 0) return local;
-  const aiText = await summarizeWithApi(messages);
-  if (!aiText) return local;
-  return { ...local, summary: aiText, engine: "ai" };
+  if (messages.length === 0) return local;
+  if (!config.summary.aiEnabled) return local;
+
+  const attempt = await summarizeWithApi(messages, context);
+  if (!attempt.text) {
+    return { ...local, aiError: attempt.error, localBecause: "ai_failed" };
+  }
+  return { ...local, summary: attempt.text, engine: "ai", aiError: null };
+}
+
+/** What /summarize will do right now - shown in the panel and the boot log. */
+export function summarizerInfo(): {
+  engine: "ai" | "local";
+  model: string | null;
+  baseUrl: string | null;
+  maxMessages: number;
+} {
+  return {
+    engine: config.summary.aiEnabled ? "ai" : "local",
+    model: config.summary.aiEnabled ? config.summary.model : null,
+    baseUrl: config.summary.aiEnabled ? config.summary.baseUrl : null,
+    maxMessages: config.summary.maxMessages,
+  };
 }
 
 /** Channel gating: an allow-list, when configured, limits where /summarize may run. */
@@ -253,6 +356,15 @@ export function relativeWindow(iso: string, now = Date.now()): string {
   return Math.floor(hours / 24) + "d ago";
 }
 
+function engineLabel(result: SummaryResult): string {
+  if (result.engine === "ai") return "AI summary";
+  return result.localBecause === "ai_failed" ? "Offline summary (AI failed)" : "Offline summary";
+}
+
+function truncateFooter(text: string): string {
+  return text.length > 120 ? text.slice(0, 117) + "..." : text;
+}
+
 /** The embed /summarize replies with. Kept separate so its shape can be tested. */
 export function buildSummaryEmbed(result: SummaryResult): EmbedBuilder {
   const embed = new EmbedBuilder()
@@ -261,11 +373,12 @@ export function buildSummaryEmbed(result: SummaryResult): EmbedBuilder {
     .setDescription(result.summary)
     .setFooter({
       text:
-        (result.engine === "ai" ? "AI summary" : "Local summary") +
+        engineLabel(result) +
         " - " +
         result.participantCount +
         (result.participantCount === 1 ? " participant" : " participants") +
-        (result.from ? " - window " + relativeWindow(result.from) + " to now" : ""),
+        (result.from ? " - window " + relativeWindow(result.from) + " to now" : "") +
+        (result.aiError ? " - AI unavailable: " + truncateFooter(result.aiError) : ""),
     });
   return embed;
 }

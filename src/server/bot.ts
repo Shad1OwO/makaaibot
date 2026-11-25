@@ -500,10 +500,17 @@ async function handleSummarize(interaction: ChatInputCommandInteraction): Promis
     }
 
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), SUMMARY_TIMEOUT_MS));
-    const result = await Promise.race([summarize(messages, reachedStart), timeout]);
+    const result = await Promise.race([
+      summarize(messages, reachedStart, { channelName: channel.name, guildName: interaction.guild?.name }),
+      timeout,
+    ]);
     if (!result) {
       await interaction.editReply('The summarizer took too long. Try again with fewer messages.');
       return;
+    }
+    if (result.aiError) {
+      // The provider failed; the offline engine answered, and the reply must say so.
+      console.warn('[bot] /summarize fell back to the offline engine:', result.aiError);
     }
 
     await interaction.editReply({ embeds: [buildSummaryEmbed(result)], allowedMentions: { parse: [] } });

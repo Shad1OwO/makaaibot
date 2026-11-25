@@ -4,6 +4,7 @@ import { db, migrate } from "./db/index.js";
 import { pruneSessions } from "./auth/session.js";
 import { ensureDemoMetaTable, seedDemoData } from "./demo/seed.js";
 import { startBot, stopBot } from "./bot.js";
+import { summarizerInfo } from "./services/summarizer.js";
 
 /** Human-readable summary of how people get into the panel. */
 function describeAuthMode(): string {
@@ -33,6 +34,12 @@ async function main(): Promise<void> {
   const server = app.listen(config.port, () => {
     console.log(`[api] CrabLouge listening on http://localhost:${config.port} ${config.demoMode ? "(demo mode)" : ""}`);
     console.log(`[api] panel sign-in: ${describeAuthMode()}`);
+    const summary = summarizerInfo();
+    console.log(
+      summary.engine === "ai"
+        ? `[api] /summarize: AI engine ${summary.model} @ ${summary.baseUrl}`
+        : "[api] /summarize: offline engine (set SUMMARY_API_KEY for AI summaries)",
+    );
     if (config.sessionSecretGenerated) {
       console.warn("[api] SESSION_SECRET is unset - a random one was generated for this run (sessions reset on restart)");
     }

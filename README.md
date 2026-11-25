@@ -174,14 +174,21 @@ current channel, then summarises them.
 
 Two engines:
 
-- **AI** - when `SUMMARY_API_KEY` is set, the transcript is sent to any OpenAI-compatible `/chat/completions`
-  endpoint (`SUMMARY_BASE_URL`, `SUMMARY_MODEL`) and the reply is posted as bullet points.
-- **Local** - with no key (or if the provider is down, too slow, or errors) a built-in extractive summarizer runs
-  offline: participant counts, recurring keywords and the highest-scoring lines. **No message ever leaves the
-  machine in this mode.**
+- **AI** (used whenever `SUMMARY_API_KEY` is set) - the whole conversation is sent to any OpenAI-compatible
+  `/chat/completions` endpoint (`SUMMARY_BASE_URL`, `SUMMARY_MODEL`) with a prompt that asks for what the members
+  were *discussing*: topics, decisions, open questions, promised actions. It writes in the language the members
+  used (Thai stays Thai), merges consecutive messages per author, and ignores bot chatter when humans spoke.
+- **Offline** - with no key, or if the provider errors/times out, a built-in extractive summarizer answers instead:
+  participant counts, recurring keywords and the highest-scoring lines. **No message ever leaves the machine in
+  this mode.** When it answers because the AI failed, the embed footer says `Offline summary (AI failed)` plus the
+  provider error, so a green-looking summary can never be mistaken for an AI one.
+
+The API prints which engine is active on boot (`/summarize: AI engine <model> @ <url>`), and the panel's
+**Bot status** page shows the same.
 
 Guardrails: 30-second cooldown per channel, count clamped to 2-500, `SUMMARY_ALLOWED_CHANNEL_IDS` can restrict it to
-specific channels, a 45-second hard timeout, and `private:true` keeps the result ephemeral. Requires the
+specific channels, a 45-second hard timeout, one retry on transient provider errors, and `private:true` keeps the
+result ephemeral. Requires the
 **Read Message History** permission (already in the invite link).
 
 ## Panel access modes

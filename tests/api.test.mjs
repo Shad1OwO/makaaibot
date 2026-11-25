@@ -568,7 +568,7 @@ test("summary embed carries title, description and engine footer", async () => {
   const embed = buildSummaryEmbed(result).toJSON();
   assert.equal(embed.title, "Summary of the last 2 messages");
   assert.ok(embed.description.includes("2 messages from 2 people"));
-  assert.match(embed.footer.text, /Local summary/);
+  assert.match(embed.footer.text, /Offline summary/);
   assert.match(embed.footer.text, /2 participants/);
   assert.equal(typeof embed.color, "number");
 });
@@ -621,6 +621,80 @@ test("the registration path and the panel catalogue agree on every command", asy
     "bot.ts must not define its own buildCommands - import the shared one instead",
   );
   assert.match(botSource, /import\s*\{\s*buildCommands\s*\}\s*from\s*['"]\.\/bot-commands\.js['"]/);
+});
+
+test("transcript groups consecutive messages by the same author", async () => {
+  const { buildTranscript } = await import("../src/server/services/summarizer.ts");
+  const now = Date.now();
+  const messages = [
+    { author: "Tidecaller", content: "first thought", createdAt: new Date(now).toISOString(), attachments: 0, isBot: false },
+    { author: "Tidecaller", content: "and another", createdAt: new Date(now).toISOString(), attachments: 0, isBot: false },
+    { author: "Harbor Light", content: "replying here", createdAt: new Date(now).toISOString(), attachments: 0, isBot: false },
+  ];
+  const { transcript } = buildTranscript(messages);
+  const lines = transcript.split("\n");
+  assert.equal(lines.length, 2, "two authors should produce two blocks");
+  assert.equal(lines[0], "Tidecaller: first thought and another");
+  assert.equal(lines[1], "Harbor Light: replying here");
+});
+
+test("transcript drops bot chatter when humans spoke", async () => {
+  const { buildTranscript } = await import("../src/server/services/summarizer.ts");
+  const now = Date.now();
+  const messages = [
+    { author: "Announcements Bot", content: "patch notes v2", createdAt: new Date(now).toISOString(), attachments: 0, isBot: true },
+    { author: "Tidecaller", content: "did you see the patch notes", createdAt: new Date(now).toISOString(), attachments: 0, isBot: false },
+    { author: "Harbor Light", content: "yes, trying them now", createdAt: new Date(now).toISOString(), attachments: 0, isBot: false },
+  ];
+  const { transcript, usedBotsOnly } = buildTranscript(messages);
+  assert.equal(usedBotsOnly, false);
+  assert.ok(!transcript.includes("Announcements Bot"), "bot line should be filtered out");
+  assert.ok(transcript.includes("Tidecaller"));
+});
+
+test("bot-only channels still produce a transcript", async () => {
+  const { buildTranscript } = await import("../src/server/services/summarizer.ts");
+  const now = Date.now();
+  const messages = [
+    { author: "Feed Bot", content: "new release published", createdAt: new Date(now).toISOString(), attachments: 0, isBot: true },
+    { author: "Feed Bot", content: "second post", createdAt: new Date(now).toISOString(), attachments: 0, isBot: true },
+  ];
+  const { transcript, usedBotsOnly } = buildTranscript(messages);
+  assert.equal(usedBotsOnly, true);
+  assert.ok(transcript.includes("Feed Bot"));
+});
+
+test("long transcripts keep the recent exchange and report what was dropped", async () => {
+  const { buildTranscript } = await import("../src/server/services/summarizer.ts");
+  const now = Date.now();
+  const messages = Array.from({ length: 60 }, (_, index) => ({
+    author: "Person " + index,
+    content: "x".repeat(450) + " message " + index,
+    createdAt: new Date(now).toISOString(),
+    attachments: 0,
+    isBot: false,
+  }));
+  const { transcript, omitted } = buildTranscript(messages);
+  assert.ok(transcript.length <= 12_000 + 700, "transcript respects the budget");
+  assert.ok(omitted > 0, "older blocks should be reported as dropped");
+  assert.ok(transcript.includes("message 59"), "newest content survives");
+});
+
+test("AI failure is surfaced rather than silently swapped", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  // Only the offline path can run without network; it must be labelled, never called 'AI summary'.
+  const { summarizeLocally, buildSummaryEmbed } = await import("../src/server/services/summarizer.ts");
+  const local = summarizeLocally(
+    [{ author: "a", content: "hello", createdAt: new Date().toISOString(), attachments: 0, isBot: false }],
+    false,
+  );
+  const failed = { ...local, localBecause: "ai_failed", aiError: "HTTPSConnectionPool: connection refused" };
+  const footer = buildSummaryEmbed(failed).toJSON().footer.text;
+  assert.match(footer, /Offline summary \(AI failed\)/);
+  assert.match(footer, /AI unavailable/);
+  void fs; void os; void path;
 });
 
 test("signing out clears the session", async () => {
