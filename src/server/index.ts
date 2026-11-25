@@ -5,6 +5,7 @@ import { pruneSessions } from "./auth/session.js";
 import { ensureDemoMetaTable, seedDemoData } from "./demo/seed.js";
 import { startBot, stopBot } from "./bot.js";
 import { summarizerInfo } from "./services/summarizer.js";
+import { tarotInfo } from "./services/tarot.js";
 
 /** Human-readable summary of how people get into the panel. */
 function describeAuthMode(): string {
@@ -40,6 +41,12 @@ async function main(): Promise<void> {
         ? `[api] /summarize: AI engine ${summary.model} @ ${summary.baseUrl} ` +
           `(thinking ${summary.thinkingBudget} + answer ${summary.answerTokens} tokens, from ${summary.source})`
         : "[api] /summarize: offline engine (set SUMMARY_API_KEY for AI summaries)",
+    );
+    const tarot = tarotInfo();
+    console.log(
+      tarot.interpretation === "ai"
+        ? `[api] /draw: AI interpretation via ${tarot.model}`
+        : "[api] /draw: built-in card meanings (set SUMMARY_API_KEY for AI interpretation)",
     );
     if (config.sessionSecretGenerated) {
       console.warn("[api] SESSION_SECRET is unset - a random one was generated for this run (sessions reset on restart)");

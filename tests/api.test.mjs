@@ -987,6 +987,160 @@ test("a full draw follows shuffle then cut then orient", async () => {
   }
 });
 
+test("every card has a meaning, and reversed flips it", async () => {
+  const { DECK, cardMeaning } = await import("../src/server/services/tarot.ts");
+  for (const card of DECK) {
+    const meaning = cardMeaning(card, false);
+    assert.ok(meaning.upright.length > 8, card.name + " needs a real upright meaning");
+    assert.ok(meaning.reversed.length > 8, card.name + " needs a real reversed meaning");
+  }
+  const fool = cardMeaning(DECK[0], false);
+  assert.notEqual(fool.upright, fool.reversed, "reversed must say something different");
+  const twos = cardMeaning(DECK.find((card) => card.id === "two-of-cups"), false);
+  assert.match(twos.upright, /Cups|feelings|connection|intuition|balance/i, "minors compose from rank + suit");
+});
+
+test("the interpretation prompt names each position, card and the question", async () => {
+  const { SPREADS, buildReadingPrompt } = await import("../src/server/services/tarot.ts");
+  const three = SPREADS.find((spread) => spread.key === "three");
+  const cards = [
+    { position: 1, card: { id: "fool", name: "The Fool", suit: null, rank: null }, reversed: false },
+    { position: 2, card: { id: "star", name: "The Star", suit: null, rank: null }, reversed: true },
+    { position: 3, card: { id: "sun", name: "The Sun", suit: null, rank: null }, reversed: false },
+  ];
+  const prompt = buildReadingPrompt(three, cards, "should I ship the rework?");
+  assert.match(prompt.user, /Past: The Fool \(upright\)/);
+  assert.match(prompt.user, /Present: The Star \(reversed\)/);
+  assert.match(prompt.user, /Future: The Sun \(upright\)/);
+  assert.match(prompt.user, /should I ship the rework\?/);
+  assert.match(prompt.system, /language/i, "the prompt must follow the asker's language");
+});
+
+test("the offline reader explains every drawn card and answers the question", async () => {
+  const { SPREADS, interpretLocally } = await import("../src/server/services/tarot.ts");
+  const five = SPREADS.find((spread) => spread.key === "five");
+  const cards = five.positions.map((_, index) => ({
+    position: index + 1,
+    card: { id: "fool", name: "The Fool", suit: null, rank: null },
+    reversed: index % 2 === 1,
+  }));
+  const text = interpretLocally(five, cards, "what now?");
+  for (const position of five.positions) assert.match(text, new RegExp(position + " - The Fool"));
+  assert.equal(text.split("\n").filter((line) => line.startsWith("**")).length, 5);
+  assert.match(text, /what now\?/);
+});
+
+test("a reading is interpreted by the AI when a provider is configured", async () => {
+  const { createServer } = await import("node:http");
+  process.env.SUMMARY_API_KEY = "test-key";
+  let received = null;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      received = JSON.parse(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: "Past: The Fool - you started something without a plan." }, finish_reason: "stop" }],
+        usage: { completion_tokens: 30, completion_tokens_details: { reasoning_tokens: 0 } },
+      }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.SUMMARY_BASE_URL = "http://127.0.0.1:" + server.address().port + "/v1";
+
+  try {
+    const { SPREADS, interpretReading } = await import("../src/server/services/tarot.ts");
+    const cards = [
+      { position: 1, card: { id: "fool", name: "The Fool", suit: null, rank: null }, reversed: false },
+    ];
+    const reading = await interpretReading(SPREADS[0], cards, "should I jump?");
+    assert.equal(reading.engine, "ai");
+    assert.equal(reading.aiError, null);
+    assert.match(reading.text, /The Fool/);
+    assert.equal(received.model, "gpt-4o-mini");
+    assert.match(received.messages[0].content, /tarot/i, "system prompt must be the tarot one");
+    assert.match(received.messages[1].content, /should I jump\?/);
+  } finally {
+    delete process.env.SUMMARY_API_KEY;
+    delete process.env.SUMMARY_BASE_URL;
+    server.close();
+  }
+});
+
+test("a failed interpretation still posts the cards and names the reason", async () => {
+  const { createServer } = await import("node:http");
+  process.env.SUMMARY_API_KEY = "bad-key";
+  const server = createServer((req, res) => {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "api key not found" } }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.SUMMARY_BASE_URL = "http://127.0.0.1:" + server.address().port + "/v1";
+
+  try {
+    const { SPREADS, interpretReading, interpretLocally } = await import("../src/server/services/tarot.ts");
+    const cards = [
+      { position: 1, card: { id: "star", name: "The Star", suit: null, rank: null }, reversed: false },
+    ];
+    const reading = await interpretReading(SPREADS[0], cards, "");
+    assert.equal(reading.engine, "local");
+    assert.equal(reading.localBecause, "ai_failed");
+    assert.match(reading.aiError, /401/);
+    assert.match(reading.aiError, /api key not found/i);
+    assert.equal(reading.text, interpretLocally(SPREADS[0], cards, ""), "fallback must be the built-in reading");
+    assert.match(reading.text, /The Star/);
+  } finally {
+    delete process.env.SUMMARY_API_KEY;
+    delete process.env.SUMMARY_BASE_URL;
+    server.close();
+  }
+});
+
+test("without an AI provider a reading is still explained", async () => {
+  const { SPREADS, interpretReading } = await import("../src/server/services/tarot.ts");
+  delete process.env.SUMMARY_API_KEY;
+  const cards = [
+    { position: 1, card: { id: "sun", name: "The Sun", suit: null, rank: null }, reversed: false },
+  ];
+  const reading = await interpretReading(SPREADS[0], cards, "");
+  assert.equal(reading.engine, "local");
+  assert.equal(reading.localBecause, "no_api_key");
+  assert.equal(reading.aiError, undefined);
+  assert.match(reading.text, /The Sun/);
+});
+
+test("readings are split into embed fields without breaking sentences", async () => {
+  const { splitForFields, readingCharBudget, EMBED_FIELD_LIMIT } = await import("../src/server/services/tarot.ts");
+  assert.equal(EMBED_FIELD_LIMIT, 1024, "must match Discord's field limit");
+
+  const short = splitForFields("one paragraph\n\ntwo paragraph");
+  assert.deepEqual(short, ["one paragraph\n\ntwo paragraph"], "paragraphs that fit stay together");
+
+  const long = splitForFields(("A sentence about the cards. ").repeat(80));
+  assert.ok(long.length >= 2, "long text must be split");
+  for (const field of long) assert.ok(field.length <= 1024, "no field may exceed the limit");
+  for (const field of long) assert.ok(field.endsWith("."), "cuts should land on sentence ends: " + field.slice(-40));
+
+  const spaced = splitForFields("word ".repeat(400).trim());
+  for (const field of spaced) assert.ok(field.length <= 1024);
+  assert.ok(spaced.every((field) => !field.startsWith(" ")), "fields must be trimmed");
+
+  // Larger spreads get more room, so a 7-card reading is never cut off mid-thought.
+  assert.ok(readingCharBudget(7) > readingCharBudget(3));
+  assert.ok(readingCharBudget(1) >= 700);
+});
+
+test("bot status reports the /draw interpretation engine", async () => {
+  const out = await call("/api/system/bot");
+  assert.equal(out.status, 200);
+  assert.ok(out.body.summarizer, "the summarizer engine is reported");
+  assert.ok(out.body.tarot, "/draw engine must be visible in the panel");
+  assert.ok(["ai", "local"].includes(out.body.tarot.interpretation));
+  assert.equal(out.body.tarot.interpretation, out.body.summarizer.engine === "ai" ? "ai" : "local",
+    "draw must use the same provider as /summarize");
+});
+
 test("signing out clears the session", async () => {
   const out = await call("/auth/logout", { method: "POST", body: "{}" });
   assert.equal(out.status, 200);

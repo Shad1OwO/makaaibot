@@ -194,6 +194,11 @@ export interface BotStatus {
     /** Which source supplied the values: env, settings.json or defaults. */
     source: "env" | "settings.json" | "defaults";
   };
+  /** Whether /draw readings get an AI interpretation. */
+  tarot?: {
+    interpretation: "ai" | "local";
+    model: string | null;
+  };
 }
 
 export interface OverviewStats {

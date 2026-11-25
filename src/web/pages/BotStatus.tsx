@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Activity, Cog, Command, Link2, RefreshCw, Server, Terminal, Wifi, WifiOff } from "lucide-react";
+import { Activity, Cog, Command, Link2, RefreshCw, Server, Sparkles, Terminal, Wifi, WifiOff } from "lucide-react";
 import { api } from "../lib/api";
 import { useAsync, useInterval } from "../lib/hooks";
 import { useApp } from "../state/app";
@@ -148,6 +148,32 @@ export function BotStatus() {
             <Chip tone="neutral">max {bot.data.summarizer.maxMessages} messages</Chip>
             <Chip tone="neutral">from {bot.data.summarizer.source}</Chip>
           </div>
+        </Panel>
+      ) : null}
+
+      {bot.data?.tarot ? (
+        <Panel className="mt-3 animate-rise">
+          <PanelHeader
+            title="/draw interpretation"
+            hint={
+              bot.data.tarot.interpretation === "ai"
+                ? "Drawn cards are interpreted by the configured AI model, position by position."
+                : "No AI provider is configured, so cards are read with the built-in meanings table."
+            }
+            action={<Sparkles className="size-4 text-fg-dim" />}
+          />
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Chip tone={bot.data.tarot.interpretation === "ai" ? "ok" : "warn"}>
+              {bot.data.tarot.interpretation === "ai" ? "AI" : "built-in meanings"}
+            </Chip>
+            {bot.data.tarot.model ? <Chip tone="neutral">{bot.data.tarot.model}</Chip> : null}
+            <Chip tone="neutral">4 spreads</Chip>
+            <Chip tone="neutral">78 cards</Chip>
+          </div>
+          <p className="mt-3 text-[11.5px] leading-relaxed text-fg-muted">
+            The same provider settings as /summarize are used, so the thinking budget and answer tokens apply here too.
+            If the model fails, the cards are still posted with the built-in meanings and the footer says why.
+          </p>
         </Panel>
       ) : null}
 

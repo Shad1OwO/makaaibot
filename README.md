@@ -161,7 +161,7 @@ Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, an
 | `/mod member ban|kick|timeout|warn` | Moderate a member; every action is written to the same case log the panel shows |
 | `/mod history` | Check a member's active timeout case |
 | `/summarize messages:<2-200> private:<true|false>` | Read the previous messages in the channel and post a summary |
-| `/draw spread:<single|three|five|seven> question:<text> private:<bool>` | Tarot reading drawn from the OurTarot API |
+| `/draw spread:<single|three|five|seven> question:<text> private:<bool>` | Tarot reading drawn from the OurTarot API, interpreted by the AI |
 | `/crab` | Link to the panel |
 
 ### /summarize
@@ -249,6 +249,25 @@ Calls `OURTAROT_API_KEY`-protected `https://ourtarot.vercel.app/api/draw` in the
 `shuffle(78, rounds=3)` -> `cut(order)` -> `orient(count)` - and maps the returned deck indices (0-77) onto the
 standard 78-card tarot deck. Four spreads are built in: one card, Past/Present/Future, a 5-card cross and a 7-card
 horseshoe. `private:true` keeps the reading ephemeral.
+
+The drawn cards are then **interpreted by the same AI provider `/summarize` uses** (`SUMMARY_API_KEY`,
+`SUMMARY_BASE_URL`, `SUMMARY_MODEL`). The embed shows the cards first, then an `Interpretation` field: one short
+paragraph per position that ties the card to *that* position, followed by a direct answer to the question. Readings
+are written in the language the question was asked in (Thai stays Thai), and long spreads spill into a second
+`Interpretation (cont.)` field instead of being cut off mid-sentence.
+
+The prompt and the shared provider plumbing live in [src/server/services/ai.ts](src/server/services/ai.ts), so retries,
+the reasoning-budget recovery and the console diagnostics are identical for both commands:
+
+```text
+[draw] tarot interpretation failed: HTTP 401: api key not found
+[draw] provider detail: status=401 finish_reason=n/a completion_tokens=n/a reasoning_tokens=n/a model=deepseek-v4.1-flash-eco
+[draw] provider body: {"error":{"message":"api key not found"}}
+```
+
+If the provider is down, **the cards are still posted** with a built-in meanings table (all 22 majors spelled out,
+minors composed from rank + suit) and the footer says `built-in meanings (AI failed)` - a fallback reading is never
+presented as an AI one.
 
 ```dotenv
 OURTAROT_API_KEY=your-key

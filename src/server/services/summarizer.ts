@@ -1,5 +1,6 @@
 import { EmbedBuilder, type Message, type TextBasedChannel } from "discord.js";
 import { config } from "../config.js";
+import { askModel, type AiAttempt } from "./ai.js";
 
 export interface SummaryMessage {
   author: string;
@@ -225,41 +226,13 @@ export function buildTranscript(messages: SummaryMessage[]): { transcript: strin
   return { transcript: blocks.join("\n"), usedBotsOnly, omitted };
 }
 
-interface ChoiceMessage {
-  content?: string | null;
-  reasoning_content?: string | null;
-}
-
-interface ChatCompletionResponse {
-  choices?: { message?: ChoiceMessage; finish_reason?: string }[];
-  usage?: { completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
-  error?: { message?: string; code?: string | number };
-}
-
-/** Detailed outcome of one provider call. */
-export interface AiAttempt {
-  text: string | null;
-  error: string | null;
-  /** Diagnostic fields echoed to the console so a failure can be understood. */
-  detail?: {
-    status?: number;
-    finishReason?: string | null;
-    completionTokens?: number;
-    reasoningTokens?: number;
-    bodyPreview?: string;
-  };
-}
-
-function preview(raw: string, limit = 400): string {
-  const collapsed = raw.replace(/\s+/g, " ").trim();
-  return collapsed.length > limit ? collapsed.slice(0, limit) + "..." : collapsed;
-}
-
-async function callProvider(
-  messages: SummaryMessage[],
-  context: SummaryContext,
-  tokenBudget: number,
-): Promise<AiAttempt> {
+/**
+ * Build the model input and ask the provider for the digest.
+ *
+ * Retries, the reasoning-budget recovery and the failure diagnostics all live in ./ai.js so
+ * /draw gets exactly the same behaviour; this function only owns the summarisation prompt.
+ */
+export async function summarizeWithApi(messages: SummaryMessage[], context: SummaryContext): Promise<AiAttempt> {
   const { transcript, usedBotsOnly, omitted } = buildTranscript(messages);
   if (transcript.trim().length === 0) return { text: null, error: "No readable text in this window" };
 
@@ -272,136 +245,16 @@ async function callProvider(
     .filter(Boolean)
     .join(" ");
 
-  const settings = config.summary;
-  const body: Record<string, unknown> = {
-    model: settings.model,
-    temperature: 0.3,
-    max_tokens: tokenBudget,
-    messages: [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content: scope + "\n\n" + transcript },
-    ],
-  };
-  // Providers differ: some honour reasoning_effort, others ignore it. Send it only when asked,
-  // so a provider that rejects unknown fields is never surprised.
-  if (settings.reasoningEffort) body.reasoning_effort = settings.reasoningEffort;
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25_000);
-  try {
-    const response = await fetch(config.summary.baseUrl + "/chat/completions", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer " + config.summary.apiKey,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    // Read the body once, even on error, so the real provider message can be logged.
-    const rawText = await response.text();
-    let payload: ChatCompletionResponse | null = null;
-    try {
-      payload = rawText ? (JSON.parse(rawText) as ChatCompletionResponse) : null;
-    } catch {
-      payload = null;
-    }
-
-    if (!response.ok) {
-      const providerMessage = payload?.error?.message ?? preview(rawText, 200);
-      return {
-        text: null,
-        error: "HTTP " + response.status + ": " + String(providerMessage).slice(0, 200),
-        detail: { status: response.status, bodyPreview: preview(rawText) },
-      };
-    }
-
-    if (!payload) {
-      return { text: null, error: "Provider returned non-JSON: " + preview(rawText, 120), detail: { status: response.status, bodyPreview: preview(rawText) } };
-    }
-
-    const choice = payload.choices?.[0];
-    const text = (choice?.message?.content ?? "").trim();
-    const usage = payload.usage;
-    const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens ?? 0;
-    const completionTokens = usage?.completion_tokens ?? 0;
-    const detail = {
-      status: response.status,
-      finishReason: choice?.finish_reason ?? null,
-      completionTokens,
-      reasoningTokens,
-      bodyPreview: preview(rawText),
-    };
-
-    if (text) {
-      return { text: text.length > 1200 ? text.slice(0, 1197) + "..." : text, error: null, detail };
-    }
-
-    // Reasoning models can spend the entire output budget thinking and return no content.
-    if (completionTokens > 0 && reasoningTokens >= completionTokens - 5) {
-      return {
-        text: null,
-        error: "Model used all " + completionTokens + " output tokens on reasoning and produced no answer (max_tokens too small for this model)",
-        detail,
-      };
-    }
-    return {
-      text: null,
-      error: "Provider returned an empty completion (finish_reason: " + (choice?.finish_reason ?? "none") + ")",
-      detail,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "request failed";
-    return {
-      text: null,
-      error: message === "This operation was aborted" ? "Provider timed out after 25s" : message.slice(0, 200),
-      detail: { bodyPreview: "request threw before a response was received" },
-    };
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-/**
- * Retry policy: transient transport errors get one more try, and a reasoning model that burned
- * its whole budget gets one retry with double the tokens - that is a budget problem, not a failure.
- */
-export async function summarizeWithApi(messages: SummaryMessage[], context: SummaryContext): Promise<AiAttempt> {
-  if (!config.summary.aiEnabled) return { text: null, error: "No SUMMARY_API_KEY configured" };
-
-  const settings = config.summary;
-  const baseBudget = settings.maxTokens;
-  const first = await callProvider(messages, context, baseBudget);
-  if (first.text) return first;
-
-  const burnedOnReasoning = /output tokens on reasoning/i.test(first.error ?? "");
-  if (burnedOnReasoning) {
-    const biggerBudget = Math.min(32_000, baseBudget * 2);
-    console.warn(
-      "[summary] " + first.error + " - retrying with max_tokens=" + biggerBudget +
-        " (thinking " + settings.thinkingBudget + " + answer " + settings.answerTokens + ")",
-    );
-    const retry = await callProvider(messages, context, biggerBudget);
-    if (retry.text) return retry;
-    return {
-      ...retry,
-      error:
-        (retry.error ?? "retry failed") +
-        " (after raising max_tokens to " + biggerBudget + "; set SUMMARY_THINKING_BUDGET / SUMMARY_ANSWER_TOKENS or settings.json)",
-    };
-  }
-
-  if (isRetryable(first.error)) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    return callProvider(messages, context, baseBudget);
-  }
-  return first;
-}
-
-function isRetryable(error: string | null): boolean {
-  if (!error) return false;
-  return /timed out|fetch failed|ECONNRESET|502|503|504|429/i.test(error);
+  return askModel(
+    {
+      system: SYSTEM_PROMPT,
+      user: scope + "\n\n" + transcript,
+      maxTokens: config.summary.maxTokens,
+      temperature: 0.3,
+      maxChars: 1200,
+    },
+    "summary",
+  );
 }
 
 /**

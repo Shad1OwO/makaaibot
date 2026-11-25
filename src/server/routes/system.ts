@@ -5,6 +5,7 @@ import { demoSeedInfo, resetDemoData, seedDemoData } from "../demo/seed.js";
 import { requireDemoMode, requireSession } from "../middleware/guards.js";
 import { buildCommands } from "../bot-commands.js";
 import { summarizerInfo } from "../services/summarizer.js";
+import { tarotInfo } from "../services/tarot.js";
 import type { BotStatus } from "../../shared/types.js";
 
 export const systemRouter = Router();
@@ -27,6 +28,7 @@ systemRouter.get("/bot", (req, res) => {
     commands: buildCommands().map((command) => ({ name: command.name, description: command.description })),
     version: config.version,
     summarizer: summarizerInfo(),
+    tarot: tarotInfo(),
   };
   res.json({
     ...status,
