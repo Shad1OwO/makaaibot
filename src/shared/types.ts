@@ -191,13 +191,16 @@ export interface BotStatus {
     answerTokens: number;
     /** reasoning_effort hint sent to the provider, when configured. */
     reasoningEffort: string | null;
+    /** Seconds one provider request may run before it is aborted. */
+    requestTimeoutSeconds: number;
     /** Which source supplied the values: env, settings.json or defaults. */
     source: "env" | "settings.json" | "defaults";
   };
-  /** Whether /draw readings get an AI interpretation. */
+  /** Whether /draw readings get an AI interpretation, and in which language. */
   tarot?: {
     interpretation: "ai" | "local";
     model: string | null;
+    language: "th" | "en";
   };
 }
 

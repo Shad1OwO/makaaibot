@@ -24,7 +24,7 @@ import type { ChannelCreateInput, ChannelPatchInput, RoleCreateInput, RolePatchI
 import { demoStructure } from './demo/structure.js';
 import { handleReactionEvent } from './services/reactionRoles.js';
 import { buildCommands } from './bot-commands.js';
-import { drawCards, interpretReading, readingSignature, renderReading, splitForFields, spreadByKey, SPREADS, TarotError } from './services/tarot.js';
+import { drawCards, interpretReading, readingLanguage, readingSignature, renderReading, readingText, splitForFields, spreadByKey, spreadLabel, SPREADS, TarotError, type ReadingText } from './services/tarot.js';
 import { buildSummaryEmbed, collectMessages, isAllowedChannel, parseMessageCount, relativeWindow, summarize, SUMMARY_LIMITS } from './services/summarizer.js';
 export * from './services/structure.js';
 import type { DiscordMember, GuildChannel, GuildRole, ModAction } from '../shared/types.js';
@@ -454,7 +454,10 @@ async function handleMod(interaction: ChatInputCommandInteraction): Promise<void
   );
 }
 
-const SUMMARY_TIMEOUT_MS = 45_000;
+/** Deadline for /summarize: the provider's own timeout plus room for message fetching. */
+function summarizeTimeoutMs(): number {
+  return config.summary.requestTimeoutMs + 15_000;
+}
 
 /** Shared cooldown so a channel cannot be summarised repeatedly by one user. */
 const summaryCooldowns = new Map<string, number>();
@@ -501,7 +504,7 @@ async function handleSummarize(interaction: ChatInputCommandInteraction): Promis
       return;
     }
 
-    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), SUMMARY_TIMEOUT_MS));
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), summarizeTimeoutMs()));
     const result = await Promise.race([
       summarize(messages, reachedStart, { channelName: channel.name, guildName: interaction.guild?.name }),
       timeout,
@@ -524,13 +527,15 @@ async function handleSummarize(interaction: ChatInputCommandInteraction): Promis
   }
 }
 
-const DRAW_TIMEOUT_MS = 45_000;
+/** Deadline for /draw: the OurTarot draw plus the provider's timeout, with margin. */
+function drawTimeoutMs(): number {
+  return config.summary.requestTimeoutMs + 20_000;
+}
 
 /** Discord caps one embed field at 1024 characters; long readings are split on paragraph edges. */
-function interpretationFields(text: string): { name: string; value: string }[] {
-  const parts = splitForFields(text);
-  return parts.map((value, index) => ({
-    name: index === 0 ? 'Interpretation' : 'Interpretation (cont.)',
+function interpretationFields(text: string, copy: ReadingText): { name: string; value: string }[] {
+  return splitForFields(text).map((value, index) => ({
+    name: index === 0 ? copy.interpretation : copy.interpretationCont,
     value,
   }));
 }
@@ -541,47 +546,55 @@ async function handleDraw(interaction: ChatInputCommandInteraction): Promise<voi
   const question = interaction.options.getString('question')?.trim() ?? '';
   const isPrivate = interaction.options.getBoolean('private') ?? false;
 
+  // Thai by default (OU TAROT_LANGUAGE / settings.tarot.language switch it).
+  const language = readingLanguage();
+
   await interaction.deferReply({ flags: isPrivate ? MessageFlags.Ephemeral : undefined });
 
   try {
     const cards = await drawCards(spread.count);
+    const copy = readingText(language);
 
     // The cards are shown whatever the model does: an interpretation is commentary, not the reading.
     const interpretation = await Promise.race([
-      interpretReading(spread, cards, question),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), DRAW_TIMEOUT_MS)),
+      interpretReading(spread, cards, question, language),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), drawTimeoutMs())),
     ]);
 
     const embed = new EmbedBuilder()
-      .setTitle('Tarot reading - ' + spread.label)
+      .setTitle(copy.title + spreadLabel(spread, language))
       .setColor(0x8f6bff)
-      .setDescription(renderReading(spread, cards))
-      .setFooter({ text: 'crabLouge tarot' });
+      .setDescription(renderReading(spread, cards, language));
 
-    if (question) embed.addFields({ name: 'Question', value: question.slice(0, 200) });
-    if (interpretation?.text) embed.addFields(interpretationFields(interpretation.text));
+    if (question) embed.addFields({ name: copy.question, value: question.slice(0, 200) });
+    if (interpretation?.text) embed.addFields(interpretationFields(interpretation.text, copy));
 
     // Never present a fallback reading as an AI one.
     if (!interpretation) {
-      console.warn('[bot] /draw interpretation timed out after ' + DRAW_TIMEOUT_MS + 'ms');
-      embed.setFooter({ text: 'crabLouge tarot - card meanings only (interpretation timed out)' });
+      console.warn('[bot] /draw interpretation timed out after ' + drawTimeoutMs() + 'ms');
+      embed.setFooter({ text: copy.footerTimeout });
     } else if (interpretation.aiError) {
       console.warn('[bot] /draw fell back to the built-in meanings:', interpretation.aiError);
-      embed.setFooter({ text: 'crabLouge tarot - built-in meanings (AI failed)' });
+      embed.setFooter({ text: copy.footerLocalBecauseAiFailed });
     } else if (interpretation.engine === 'local') {
-      embed.setFooter({ text: 'crabLouge tarot - built-in meanings (no AI configured)' });
+      embed.setFooter({ text: copy.footerLocal });
     } else {
-      embed.setFooter({ text: 'crabLouge tarot - interpreted by ' + (config.summary.model || 'AI') });
+      embed.setFooter({ text: copy.footerAi + (config.summary.model || 'AI') });
     }
 
     await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
     console.log(
       '[bot] /draw ' + interaction.user.username + ' -> ' + readingSignature(cards) +
-        ' (' + (interpretation ? interpretation.engine : 'timeout') + ')',
+        ' (' + (interpretation ? interpretation.engine : 'timeout') + ', ' + language + ')',
     );
   } catch (error) {
-    const message =
-      error instanceof TarotError
+    const message = language === 'th'
+      ? error instanceof TarotError
+        ? error.code === 'not_configured'
+          ? 'คำสั่งดูไพ่ยังไม่ได้ตั้งค่า (ไม่พบ OURTAROT_API_KEY)'
+          : 'ตอนนี้เปิดไพ่ไม่ได้: ' + error.message
+        : 'ตอนนี้เปิดไพ่ไม่ได้'
+      : error instanceof TarotError
         ? error.code === 'not_configured'
           ? 'Tarot drawing is not configured on this bot (OURTAROT_API_KEY missing).'
           : 'The cards are unavailable right now: ' + error.message

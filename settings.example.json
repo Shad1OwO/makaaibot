@@ -7,6 +7,10 @@
     "answerTokens": 2000,
     "reasoningEffort": "medium",
     "maxMessages": 200,
-    "allowedChannelIds": []
+    "allowedChannelIds": [],
+    "requestTimeoutSeconds": 25
+  },
+  "tarot": {
+    "language": "th"
   }
 }

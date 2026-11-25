@@ -52,6 +52,26 @@
           "items": {
             "type": "string"
           }
+        },
+        "requestTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 180,
+          "description": "How long one provider request may run before it is aborted (default 60)"
+        }
+      }
+    },
+    "tarot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "type": "string",
+          "enum": [
+            "th",
+            "en"
+          ],
+          "description": "Language for /draw card names, positions and interpretations"
         }
       }
     }

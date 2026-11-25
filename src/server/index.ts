@@ -45,8 +45,8 @@ async function main(): Promise<void> {
     const tarot = tarotInfo();
     console.log(
       tarot.interpretation === "ai"
-        ? `[api] /draw: AI interpretation via ${tarot.model}`
-        : "[api] /draw: built-in card meanings (set SUMMARY_API_KEY for AI interpretation)",
+        ? `[api] /draw: AI interpretation via ${tarot.model} (${tarot.language === "th" ? "Thai" : "English"})`
+        : `[api] /draw: built-in card meanings (${tarot.language === "th" ? "Thai" : "English"}; set SUMMARY_API_KEY for AI interpretation)`,
     );
     if (config.sessionSecretGenerated) {
       console.warn("[api] SESSION_SECRET is unset - a random one was generated for this run (sessions reset on restart)");

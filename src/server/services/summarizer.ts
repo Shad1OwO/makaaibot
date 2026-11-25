@@ -299,6 +299,8 @@ export function summarizerInfo(): {
   thinkingBudget: number;
   answerTokens: number;
   reasoningEffort: string | null;
+  /** Seconds one provider request may run before it is aborted. */
+  requestTimeoutSeconds: number;
   source: "env" | "settings.json" | "defaults";
 } {
   const settings = config.summary;
@@ -310,6 +312,7 @@ export function summarizerInfo(): {
     thinkingBudget: settings.thinkingBudget,
     answerTokens: settings.answerTokens,
     reasoningEffort: settings.reasoningEffort,
+    requestTimeoutSeconds: Math.round(settings.requestTimeoutMs / 1000),
     source: settings.source,
   };
 }

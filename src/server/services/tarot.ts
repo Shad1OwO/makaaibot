@@ -1,5 +1,20 @@
 import { config, tarotSettings } from "../config.js";
 import { askModel } from "./ai.js";
+import {
+  buildReadingPrompt,
+  cardMeaning,
+  cardName,
+  interpretLocally,
+  looksLikeLanguage,
+  normaliseLanguage,
+  orientationLabel,
+  positionLabel,
+  readingSystemPrompt,
+  readingText,
+  spreadLabel,
+  type ReadingText,
+  type TarotLanguage,
+} from "./tarot-text.js";
 
 /* ------------------------------------------------------------------- deck */
 
@@ -153,16 +168,56 @@ export async function drawCards(count: number): Promise<DrawnCard[]> {
 
 export interface Spread {
   key: string;
+  /** English label, kept for the API and for logs. */
   label: string;
   count: number;
+  /** English position names, kept for the API and for logs. */
   positions: string[];
+  /** Display text per language; Thai is the bot's default. */
+  text: Record<TarotLanguage, { label: string; positions: string[] }>;
 }
 
 export const SPREADS: Spread[] = [
-  { key: "single", label: "One card", count: 1, positions: ["The card"] },
-  { key: "three", label: "Past - Present - Future", count: 3, positions: ["Past", "Present", "Future"] },
-  { key: "five", label: "Cross", count: 5, positions: ["Situation", "Challenge", "Advice", "Outcome", "Hidden influence"] },
-  { key: "seven", label: "Horseshoe", count: 7, positions: ["Past", "Present", "Hidden", "Obstacle", "External", "Advice", "Outcome"] },
+  {
+    key: "single",
+    label: "One card",
+    count: 1,
+    positions: ["The card"],
+    text: {
+      en: { label: "One card", positions: ["The card"] },
+      th: { label: "ไพ่ใบเดียว", positions: ["ไพ่ใบนี้"] },
+    },
+  },
+  {
+    key: "three",
+    label: "Past - Present - Future",
+    count: 3,
+    positions: ["Past", "Present", "Future"],
+    text: {
+      en: { label: "Past - Present - Future", positions: ["Past", "Present", "Future"] },
+      th: { label: "อดีต - ปัจจุบัน - อนาคต", positions: ["อดีต", "ปัจจุบัน", "อนาคต"] },
+    },
+  },
+  {
+    key: "five",
+    label: "Cross",
+    count: 5,
+    positions: ["Situation", "Challenge", "Advice", "Outcome", "Hidden influence"],
+    text: {
+      en: { label: "Cross", positions: ["Situation", "Challenge", "Advice", "Outcome", "Hidden influence"] },
+      th: { label: "กากบาท", positions: ["สถานการณ์", "ความท้าทาย", "คำแนะนำ", "ผลลัพธ์", "อิทธิพลที่ซ่อนอยู่"] },
+    },
+  },
+  {
+    key: "seven",
+    label: "Horseshoe",
+    count: 7,
+    positions: ["Past", "Present", "Hidden", "Obstacle", "External", "Advice", "Outcome"],
+    text: {
+      en: { label: "Horseshoe", positions: ["Past", "Present", "Hidden", "Obstacle", "External", "Advice", "Outcome"] },
+      th: { label: "เกือกม้า", positions: ["อดีต", "ปัจจุบัน", "สิ่งที่ซ่อนอยู่", "อุปสรรค", "ปัจจัยภายนอก", "คำแนะนำ", "ผลลัพธ์"] },
+    },
+  },
 ];
 
 export function spreadByKey(key: string): Spread | undefined {
@@ -171,15 +226,20 @@ export function spreadByKey(key: string): Spread | undefined {
 
 /* --------------------------------------------------------------- rendering */
 
-export function formatCard(drawn: DrawnCard, positionLabel?: string): string {
-  const label = positionLabel ? "**" + positionLabel + "**: " : "";
-  return label + drawn.card.name + (drawn.reversed ? " (reversed)" : " (upright)");
+/** Language for every human-facing string in a reading. */
+export function readingLanguage(): TarotLanguage {
+  return normaliseLanguage(tarotSettings().language);
+}
+
+export function formatCard(drawn: DrawnCard, position?: string, language: TarotLanguage = "th"): string {
+  const label = position ? "**" + position + "**: " : "";
+  return label + cardName(drawn.card, language) + " " + orientationLabel(drawn.reversed, language);
 }
 
 /** Plain-text rendering used by the slash command and the panel preview. */
-export function renderReading(spread: Spread, cards: DrawnCard[]): string {
+export function renderReading(spread: Spread, cards: DrawnCard[], language: TarotLanguage = "th"): string {
   return cards
-    .map((drawn, index) => formatCard(drawn, spread.positions[index] ?? "Card " + (index + 1)))
+    .map((drawn, index) => formatCard(drawn, positionLabel(spread, index, language), language))
     .join("\n");
 }
 
@@ -190,198 +250,26 @@ export function readingSignature(cards: DrawnCard[]): string {
 
 /* ---------------------------------------------------------- interpretation */
 
-/**
- * Card meanings used when the AI is unavailable.
- *
- * Majors are spelled out individually; minors are composed from a rank and a suit so the
- * table stays honest without shipping 78 near-identical paragraphs.
- */
-const MAJOR_MEANINGS: Record<string, { upright: string; reversed: string }> = {
-  fool: {
-    upright: "a fresh start and a leap worth taking, before you talk yourself out of it",
-    reversed: "a leap avoided, or one taken without looking at where it lands",
-  },
-  magician: {
-    upright: "the skill and resources you already have, ready to be put to work",
-    reversed: "talent left untapped, or effort spent on making things look right",
-  },
-  priestess: {
-    upright: "knowledge that has not surfaced yet - trust the read you cannot explain",
-    reversed: "a gut feeling ignored, or something kept hidden longer than it should be",
-  },
-  empress: {
-    upright: "growth that needs tending rather than forcing",
-    reversed: "a creative block, or giving to everyone except yourself",
-  },
-  emperor: {
-    upright: "structure, boundaries and someone owning the decision",
-    reversed: "rigidity, a power struggle, or leadership that has gone quiet",
-  },
-  hierophant: {
-    upright: "tradition and guidance - who or what taught you this?",
-    reversed: "a rule questioned, or ritual repeated long after it stopped meaning anything",
-  },
-  lovers: {
-    upright: "a real choice between values, and alignment once it is made",
-    reversed: "mixed signals, or a choice that splits you against yourself",
-  },
-  chariot: {
-    upright: "momentum under discipline - you steer by holding the reins evenly",
-    reversed: "effort scattered in every direction, or drive that stalled",
-  },
-  strength: {
-    upright: "patience doing the work that force cannot",
-    reversed: "self-doubt, or force applied where patience was asked for",
-  },
-  hermit: {
-    upright: "deliberate solitude to find your own answer",
-    reversed: "isolation, or avoiding the answer you already suspect",
-  },
-  "wheel-of-fortune": {
-    upright: "cycles and timing - something turns now whether or not you push",
-    reversed: "resistance to a change that has already begun",
-  },
-  justice: {
-    upright: "fairness and consequence - what you set in motion comes back even",
-    reversed: "bias, or an imbalance nobody wants to name",
-  },
-  "hanged-man": {
-    upright: "a useful pause, and a perspective only available upside down",
-    reversed: "stalling dressed up as patience, or a sacrifice you refuse to make",
-  },
-  death: {
-    upright: "an ending that clears space - not a warning, a door",
-    reversed: "holding on to something that is already over",
-  },
-  temperance: {
-    upright: "balance found by blending, not by choosing one extreme",
-    reversed: "excess, impatience, or swinging harder than needed",
-  },
-  devil: {
-    upright: "an attachment or bargain worth naming out loud",
-    reversed: "the dependence loosening, now that you can see it clearly",
-  },
-  tower: {
-    upright: "a sudden upheaval, a truth that breaks the shell around it",
-    reversed: "a collapse survived, or shock that has not landed yet",
-  },
-  star: {
-    upright: "quiet hope and healing that has already started",
-    reversed: "discouraged hope, or healing that needs more time than you planned",
-  },
-  moon: {
-    upright: "uncertainty, dreams, and something not said out loud yet",
-    reversed: "clarity returning, or a fear losing its grip",
-  },
-  sun: {
-    upright: "open success, vitality and things finally in the light",
-    reversed: "a partial win - delayed, not denied",
-  },
-  judgement: {
-    upright: "an honest review of where you have been, and a call to act",
-    reversed: "self-doubt, or a summons you keep ignoring",
-  },
-  world: {
-    upright: "completion and arrival - the loop closes",
-    reversed: "almost finished, with one step still owed",
-  },
-};
-
-const RANK_MEANINGS: Record<string, string> = {
-  Ace: "a beginning worth taking",
-  Two: "a balance held between two pulls",
-  Three: "first tangible progress",
-  Four: "stability that could harden into a wall",
-  Five: "friction, and a real loss to account for",
-  Six: "cooperation, and give that has to be returned",
-  Seven: "assessing before committing",
-  Eight: "steady movement, practice starting to pay",
-  Nine: "nearly there, and standing on your own",
-  Ten: "a full cycle and the weight it carries",
-  Page: "a message, and a beginner's curiosity",
-  Knight: "a pursuit in motion",
-  Queen: "mastery that runs inward",
-  King: "mastery that runs outward",
-};
-
-const SUIT_THEMES = {
-  Wands: "drive, creative spark and ambition",
-  Cups: "feelings, connection and intuition",
-  Swords: "thought, communication and conflict",
-  Pentacles: "work, money and the physical world",
-} as const;
-
-/** Meaning for one card. Reversed swaps to the inward/blocked phrasing. */
-export function cardMeaning(card: TarotCard, reversed: boolean): { upright: string; reversed: string } {
-  const major = MAJOR_MEANINGS[card.id];
-  if (major) return major;
-  const rank = RANK_MEANINGS[card.rank ?? ""] ?? "a moment to look at closely";
-  const theme = SUIT_THEMES[card.suit as keyof typeof SUIT_THEMES] ?? "whatever this asks of you";
-  const upright = rank + " in " + theme;
-  return { upright, reversed: "the same energy held back, inverted or turned inward: " + upright };
-}
-
 export interface ReadingInterpretation {
   /** Interpretation text ready for an embed field. */
   text: string;
   engine: "ai" | "local";
+  /** Which language the text is in, so a reply can say so. */
+  language: TarotLanguage;
   /** Set when the AI was configured but failed. */
   aiError?: string | null;
   /** Why the offline reader answered, when it did. */
   localBecause?: "ai_failed" | "no_api_key";
 }
 
-const INTERPRET_SYSTEM_PROMPT = [
-  "You are reading tarot cards for someone in a Discord server, in the voice of a thoughtful reader rather than a fortune teller.",
-  "Interpret the cards as a connected story: each position colours the next, and the cards should be read together, not one at a time.",
-  "Give one short paragraph per card (one or two sentences) that ties the card's symbolism to that specific position, then finish with two or three sentences that answer the question directly, if one was asked.",
-  "A three-card spread deserves more detail than a seven-card one: spend your space on the cards that matter, not equally on every position.",
-  "Be concrete and grounded. Describe tendencies and choices, never certainties - no promises, no medical, legal or financial advice, no predictions of death or disaster.",
-  "Naming the card is useful; reciting generic keyword lists is not.",
-  "Never greet, never explain what you were asked to do, never mention that you are an AI.",
-  "Write in the language the question was asked in (Thai stays Thai); if no question was given, use English.",
-  "Stay under 900 characters.",
-].join(" ");
-
-/** The model input for one reading. Exported so the prompt can be tested without a provider. */
-export function buildReadingPrompt(
+/** Deterministic reading in the requested language. */
+export function readerFallback(
   spread: Spread,
   cards: DrawnCard[],
   question: string,
-): { system: string; user: string } {
-  const lines = cards.map((drawn, index) => {
-    const position = spread.positions[index] ?? "Card " + (index + 1);
-    return "- " + position + ": " + drawn.card.name + (drawn.reversed ? " (reversed)" : " (upright)") +
-      " - " + cardMeaning(drawn.card, drawn.reversed).upright;
-  });
-
-  const user = [
-    "Spread: " + spread.label + ".",
-    question ? "Their question: " + question : "They asked for a general reading.",
-    "",
-    "Cards:",
-    ...lines,
-  ].join("\n");
-
-  return { system: INTERPRET_SYSTEM_PROMPT, user };
-}
-
-/** Deterministic interpretation used when no AI provider is configured, or when it fails. */
-export function interpretLocally(spread: Spread, cards: DrawnCard[], question: string): string {
-  const lines = cards.map((drawn, index) => {
-    const position = spread.positions[index] ?? "Card " + (index + 1);
-    const meaning = cardMeaning(drawn.card, drawn.reversed);
-    return (
-      "**" + position + " - " + drawn.card.name + (drawn.reversed ? " (reversed)" : " (upright)") + "**: " +
-      (drawn.reversed ? meaning.reversed : meaning.upright)
-    );
-  });
-
-  const closing = question
-    ? "Read theme: the cards answer \"" + question.slice(0, 160) + "\" by asking which of these pulls you are actually following."
-    : "Read theme: look for the card that gives off the most heat - that is where the spread is pointing.";
-
-  return [...lines, "", closing].join("\n");
+  language: TarotLanguage = "th",
+): string {
+  return interpretLocally(spread, cards, question, language);
 }
 
 /**
@@ -394,11 +282,14 @@ export async function interpretReading(
   spread: Spread,
   cards: DrawnCard[],
   question: string,
+  language: TarotLanguage = readingLanguage(),
 ): Promise<ReadingInterpretation> {
-  const local = interpretLocally(spread, cards, question);
-  if (!config.summary.aiEnabled) return { text: local, engine: "local", localBecause: "no_api_key" };
+  const local = interpretLocally(spread, cards, question, language);
+  if (!config.summary.aiEnabled) {
+    return { text: local, engine: "local", language, localBecause: "no_api_key" };
+  }
 
-  const prompt = buildReadingPrompt(spread, cards, question);
+  const prompt = buildReadingPrompt(spread, cards, question, language);
   const attempt = await askModel(
     {
       system: prompt.system,
@@ -425,23 +316,48 @@ export async function interpretReading(
       );
       if (d.bodyPreview) console.error("[draw] provider body: " + d.bodyPreview);
     }
-    return { text: local, engine: "local", aiError: attempt.error, localBecause: "ai_failed" };
+    return { text: local, engine: "local", language, aiError: attempt.error, localBecause: "ai_failed" };
   }
-  return { text: attempt.text, engine: "ai", aiError: null };
+
+  // A model that answers in the wrong language is worse than an honest fallback:
+  // the reply would look fine but read as someone else's words.
+  if (!looksLikeLanguage(attempt.text, language)) {
+    console.warn("[draw] model answered in the wrong language (wanted " + language + ") - using the built-in reading");
+    return {
+      text: local,
+      engine: "local",
+      language,
+      aiError: "Model answered in the wrong language",
+      localBecause: "ai_failed",
+    };
+  }
+
+  return { text: attempt.text, engine: "ai", language, aiError: null };
 }
 
 /** What /draw will do right now - shown in the panel next to the summarizer engine. */
-export function tarotInfo(): { interpretation: "ai" | "local"; model: string | null } {
+export function tarotInfo(): {
+  interpretation: "ai" | "local";
+  model: string | null;
+  language: TarotLanguage;
+} {
   const settings = config.summary;
   return {
     interpretation: settings.aiEnabled ? "ai" : "local",
     model: settings.aiEnabled ? settings.model : null,
+    language: readingLanguage(),
   };
 }
 
 /** How much interpretation text a spread of this size may produce. */
 export function readingCharBudget(cardCount: number): number {
-  return Math.min(2600, Math.max(700, 500 + cardCount * 300));
+  // Thai characters carry more meaning per sign than Latin ones, but a one-card reading still
+  // needs room for a full paragraph - a tight floor cut the answer off mid-word.
+  const base = tarotSettings().language === "en" ? 500 : 600;
+  const perCard = tarotSettings().language === "en" ? 300 : 260;
+  const floor = tarotSettings().language === "en" ? 700 : 900;
+  const ceiling = tarotSettings().language === "en" ? 2600 : 2200;
+  return Math.min(ceiling, Math.max(floor, base + cardCount * perCard));
 }
 
 /** Discord caps one embed field at 1024 characters; readings are split on paragraph edges. */
@@ -493,3 +409,17 @@ export function splitForFields(text: string, limit = EMBED_FIELD_LIMIT): string[
   flush();
   return fields;
 }
+
+export {
+  buildReadingPrompt,
+  cardMeaning,
+  cardName,
+  interpretLocally,
+  normaliseLanguage,
+  orientationLabel,
+  positionLabel,
+  readingText,
+  readingSystemPrompt,
+  spreadLabel,
+};
+export type { ReadingText, TarotLanguage };

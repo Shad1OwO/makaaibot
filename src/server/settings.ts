@@ -19,6 +19,12 @@ export interface CrabSettings {
     maxMessages?: number;
     /** Channel allow-list (ids). */
     allowedChannelIds?: string[];
+    /** How long one provider request may run before it is aborted. */
+    requestTimeoutSeconds?: number;
+  };
+  tarot?: {
+    /** "th" (default) or "en": language for /draw card names and interpretations. */
+    language?: string;
   };
 }
 

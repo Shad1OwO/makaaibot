@@ -27,13 +27,20 @@ export interface TarotSettings {
   baseUrl: string;
   apiKey: string;
   enabled: boolean;
+  /** Language for card names, positions and the interpretation: th (default) or en. */
+  language: "th" | "en";
 }
 
 /** /draw settings, resolved per call so .env edits apply without a rebuild. */
 export function tarotSettings(): TarotSettings {
   const baseUrl = ((process.env.OURTAROT_API_BASE_URL ?? "").trim() || "https://ourtarot.vercel.app").replace(/\/$/, "");
   const apiKey = (process.env.OURTAROT_API_KEY ?? "").trim();
-  return { baseUrl, apiKey, enabled: Boolean(apiKey) };
+  const file = loadSettings(rootDir).tarot ?? {};
+  const raw = (trimValue(process.env.OURTAROT_LANGUAGE) || String(file.language ?? "")).trim().toLowerCase();
+  // Thai is the default: the bot was built for a Thai-speaking server, and an unset value
+  // must not silently switch to English.
+  const language: "th" | "en" = raw === "en" || raw === "english" ? "en" : "th";
+  return { baseUrl, apiKey, enabled: Boolean(apiKey), language };
 }
 const panelPassword = trimValue(process.env.PANEL_PASSWORD);
 const trustLocal = bool(process.env.PANEL_TRUST_LOCAL);
@@ -93,6 +100,8 @@ export interface SummarizerSettings {
   maxMessages: number;
   allowedChannelIds: string[];
   aiEnabled: boolean;
+  /** How long one provider request may run before it is aborted. */
+  requestTimeoutMs: number;
   /** Where the non-secret values came from, for logs. */
   source: "env" | "settings.json" | "defaults";
 }
@@ -137,6 +146,13 @@ export function summarySettings(): SummarizerSettings {
     ? envChannels.split(",").map((value) => value.trim()).filter(Boolean)
     : (file.allowedChannelIds ?? []).map((value) => String(value).trim()).filter(Boolean);
 
+  const envTimeout = num(envValue("SUMMARY_REQUEST_TIMEOUT_SECONDS"));
+  const fileTimeout = num(file.requestTimeoutSeconds);
+  // 60s, not 25s: a reasoning model writing seven card paragraphs legitimately takes longer
+  // than a one-line summary, and a premature abort looks like a broken command.
+  const requestTimeoutMs =
+    Math.min(180_000, Math.max(5_000, (envTimeout ?? fileTimeout ?? 60) * 1000));
+
   const apiKey = envValue("SUMMARY_API_KEY");
 
   // Report which source actually decided the numbers, not merely that env has keys.
@@ -148,7 +164,8 @@ export function summarySettings(): SummarizerSettings {
     Boolean(envValue("SUMMARY_MODEL")) ||
     Boolean(envValue("SUMMARY_BASE_URL")) ||
     Boolean(envValue("SUMMARY_MAX_MESSAGES")) ||
-    Boolean(envValue("SUMMARY_ALLOWED_CHANNEL_IDS"));
+    Boolean(envValue("SUMMARY_ALLOWED_CHANNEL_IDS")) ||
+    envTimeout !== null;
   const fromFile = !fromEnv && Object.keys(file).length > 0;
   const source: SummarizerSettings["source"] = fromEnv ? "env" : fromFile ? "settings.json" : "defaults";
 
@@ -163,6 +180,7 @@ export function summarySettings(): SummarizerSettings {
     maxMessages,
     allowedChannelIds,
     aiEnabled: Boolean(apiKey),
+    requestTimeoutMs,
     source,
   };
 }

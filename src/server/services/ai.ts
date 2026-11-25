@@ -44,13 +44,36 @@ interface ChatCompletionResponse {
   error?: { message?: string; code?: string | number };
 }
 
-const REQUEST_TIMEOUT_MS = 25_000;
 const RETRY_DELAY_MS = 600;
 const MAX_CHARS_DEFAULT = 1200;
 const MAX_OUTPUT_TOKENS = 32_000;
 
 export function aiAvailable(): boolean {
   return config.summary.aiEnabled;
+}
+
+/**
+ * Trim over-long model text without cutting a word in half.
+ *
+ * Thai is written without spaces between words, so a sentence end or a space is preferred when
+ * one is reasonably close to the limit; only then does it fall back to a hard cut.
+ */
+export function clip(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const room = limit - 3;
+  if (room <= 0) return text.slice(0, limit);
+  const window = text.slice(0, room);
+  // Sentence ends first (Thai uses spaces to separate clauses as often as full stops).
+  const sentence = Math.max(
+    window.lastIndexOf("\n"),
+    window.lastIndexOf("  "),
+    window.lastIndexOf(". "),
+    window.lastIndexOf("! "),
+    window.lastIndexOf("? "),
+  );
+  const space = window.lastIndexOf(" ");
+  const at = sentence > room * 0.5 ? sentence + 1 : space > room * 0.6 ? space : room;
+  return window.slice(0, at).trimEnd() + "...";
 }
 
 function preview(raw: string, limit = 400): string {
@@ -75,8 +98,9 @@ export async function chatCompletion(request: ChatRequest): Promise<AiAttempt> {
   // so a provider that rejects unknown fields is never surprised.
   if (settings.reasoningEffort) body.reasoning_effort = settings.reasoningEffort;
 
+  const budget = settings.requestTimeoutMs;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), budget);
   try {
     const response = await fetch(settings.baseUrl + "/chat/completions", {
       method: "POST",
@@ -128,8 +152,7 @@ export async function chatCompletion(request: ChatRequest): Promise<AiAttempt> {
     };
 
     if (text) {
-      const limit = request.maxChars ?? MAX_CHARS_DEFAULT;
-      return { text: text.length > limit ? text.slice(0, limit - 3) + "..." : text, error: null, detail };
+      return { text: clip(text, request.maxChars ?? MAX_CHARS_DEFAULT), error: null, detail };
     }
 
     // Reasoning models can spend the entire output budget thinking and return no content.
@@ -150,7 +173,10 @@ export async function chatCompletion(request: ChatRequest): Promise<AiAttempt> {
     const message = error instanceof Error ? error.message : "request failed";
     return {
       text: null,
-      error: message === "This operation was aborted" ? "Provider timed out after 25s" : message.slice(0, 200),
+      error:
+        message === "This operation was aborted"
+          ? "Provider timed out after " + Math.round(budget / 1000) + "s"
+          : message.slice(0, 200),
       detail: { bodyPreview: "request threw before a response was received" },
     };
   } finally {
@@ -197,5 +223,8 @@ export async function askModel(request: ChatRequest, label = "ai"): Promise<AiAt
 
 function isRetryable(error: string | null): boolean {
   if (!error) return false;
-  return /timed out|fetch failed|ECONNRESET|502|503|504|429/i.test(error);
+  // A timeout has already spent the whole request budget; retrying doubles the wait for the
+  // person in Discord and usually meets the same slow backend again.
+  if (/timed out/i.test(error)) return false;
+  return /fetch failed|ECONNRESET|502|503|504|429/i.test(error);
 }

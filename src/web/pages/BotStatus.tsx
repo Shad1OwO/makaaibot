@@ -146,6 +146,7 @@ export function BotStatus() {
               <Chip tone="neutral">effort {bot.data.summarizer.reasoningEffort}</Chip>
             ) : null}
             <Chip tone="neutral">max {bot.data.summarizer.maxMessages} messages</Chip>
+            <Chip tone="neutral">timeout {bot.data.summarizer.requestTimeoutSeconds}s</Chip>
             <Chip tone="neutral">from {bot.data.summarizer.source}</Chip>
           </div>
         </Panel>
@@ -167,12 +168,18 @@ export function BotStatus() {
               {bot.data.tarot.interpretation === "ai" ? "AI" : "built-in meanings"}
             </Chip>
             {bot.data.tarot.model ? <Chip tone="neutral">{bot.data.tarot.model}</Chip> : null}
+            <Chip tone={bot.data.tarot.language === "th" ? "ok" : "neutral"}>
+              {bot.data.tarot.language === "th" ? "ไทย (Thai)" : "English"}
+            </Chip>
             <Chip tone="neutral">4 spreads</Chip>
             <Chip tone="neutral">78 cards</Chip>
           </div>
           <p className="mt-3 text-[11.5px] leading-relaxed text-fg-muted">
-            The same provider settings as /summarize are used, so the thinking budget and answer tokens apply here too.
-            If the model fails, the cards are still posted with the built-in meanings and the footer says why.
+            Card names, spread positions and the interpretation all follow this language; Thai is the default.
+            Switch it with <span className="font-mono text-fg-soft">OURTAROT_LANGUAGE=en</span> or
+            <span className="font-mono text-fg-soft"> settings.tarot.language</span>. The same provider settings as
+            /summarize are used, so the thinking budget and answer tokens apply here too. If the model fails or
+            answers in the wrong language, the built-in Thai meanings are posted instead and the footer says why.
           </p>
         </Panel>
       ) : null}

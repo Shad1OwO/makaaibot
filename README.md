@@ -161,7 +161,7 @@ Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, an
 | `/mod member ban|kick|timeout|warn` | Moderate a member; every action is written to the same case log the panel shows |
 | `/mod history` | Check a member's active timeout case |
 | `/summarize messages:<2-200> private:<true|false>` | Read the previous messages in the channel and post a summary |
-| `/draw spread:<single|three|five|seven> question:<text> private:<bool>` | Tarot reading drawn from the OurTarot API, interpreted by the AI |
+| `/draw spread:<single|three|five|seven> question:<text> private:<bool>` | Tarot reading drawn from the OurTarot API, interpreted in Thai by the AI |
 | `/crab` | Link to the panel |
 
 ### /summarize
@@ -206,9 +206,14 @@ thinking can never starve the reply:
 | Answer tokens | `SUMMARY_ANSWER_TOKENS` | `summarizer.answerTokens` | Tokens reserved for the visible answer |
 | Reasoning effort | `SUMMARY_REASONING_EFFORT` | `summarizer.reasoningEffort` | Optional hint: `minimal`, `low`, `medium`, `high` |
 | Legacy total | `SUMMARY_MAX_TOKENS` | `summarizer.maxTokens` | Single total budget, used only when the split is absent |
+| Request timeout | `SUMMARY_REQUEST_TIMEOUT_SECONDS` | `summarizer.requestTimeoutSeconds` | How long one provider call may run (5-180, default 60) |
 
 `max_tokens` sent to the provider is **thinking + answer**. If the model still burns the whole budget on reasoning
 it is retried once at double the budget, and only then falls back to the offline engine.
+
+A **timeout is never retried** - it already consumed the whole request budget, and a second attempt would only
+double the wait for whoever is typing in Discord. `/summarize` and `/draw` derive their own deadlines from
+`SUMMARY_REQUEST_TIMEOUT_SECONDS`, so the provider's timeout is always the tighter of the two.
 
 Values can live in either place. **Environment variables win over `settings.json`**, which wins over defaults:
 
@@ -251,10 +256,36 @@ standard 78-card tarot deck. Four spreads are built in: one card, Past/Present/F
 horseshoe. `private:true` keeps the reading ephemeral.
 
 The drawn cards are then **interpreted by the same AI provider `/summarize` uses** (`SUMMARY_API_KEY`,
-`SUMMARY_BASE_URL`, `SUMMARY_MODEL`). The embed shows the cards first, then an `Interpretation` field: one short
-paragraph per position that ties the card to *that* position, followed by a direct answer to the question. Readings
-are written in the language the question was asked in (Thai stays Thai), and long spreads spill into a second
-`Interpretation (cont.)` field instead of being cut off mid-sentence.
+`SUMMARY_BASE_URL`, `SUMMARY_MODEL`). The embed shows the cards first, then a `คำทำนาย` (Interpretation) field: one
+short paragraph per position that ties the card to *that* position, followed by a direct answer to the question.
+Long spreads spill into a second `คำทำนาย (ต่อ)` field instead of being cut off mid-sentence.
+
+### /draw language
+
+**Thai is the default** - card names, spread positions, orientation labels, the AI prompt and the offline meanings
+table are all Thai:
+
+| | Thai (default) | English |
+| --- | --- | --- |
+| Card | ไพ่จักรพรรดินี | The Empress |
+| Minor | ไพ่ 6 ดาบ | Six of Swords |
+| Orientation | (ตั้งตรง) / (กลับด้าน) | (upright) / (reversed) |
+| Position | อดีต · ปัจจุบัน · อนาคต | Past · Present · Future |
+| Field | คำทำนาย | Interpretation |
+
+```dotenv
+OURTAROT_LANGUAGE=th    # or en
+```
+
+Or in `settings.json`:
+
+```json
+{ "tarot": { "language": "th" } }
+```
+
+An unset or misspelled value falls back to Thai rather than silently switching to English. If the model ignores the
+language instruction and answers in English anyway, the reply is rejected and the built-in Thai reading is posted
+instead - a wrong-language paragraph reads as someone else's words, so it is never shown as the AI's.
 
 The prompt and the shared provider plumbing live in [src/server/services/ai.ts](src/server/services/ai.ts), so retries,
 the reasoning-budget recovery and the console diagnostics are identical for both commands:

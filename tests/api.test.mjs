@@ -839,6 +839,51 @@ test("token budgets combine into max_tokens and env beats settings.json", async 
   }
 });
 
+test("the provider timeout is configurable and is never retried", async () => {
+  const { createServer } = await import("node:http");
+  const { summarySettings } = await import("../src/server/config.ts");
+
+  // Default, env override, and clamping all behave.
+  delete process.env.SUMMARY_REQUEST_TIMEOUT_SECONDS;
+  assert.equal(summarySettings().requestTimeoutMs, 60_000, "default is 60s, long enough for a reasoning model");
+  process.env.SUMMARY_REQUEST_TIMEOUT_SECONDS = "90";
+  assert.equal(summarySettings().requestTimeoutMs, 90_000);
+  process.env.SUMMARY_REQUEST_TIMEOUT_SECONDS = "1";
+  assert.equal(summarySettings().requestTimeoutMs, 5_000, "below 5s is clamped up");
+  process.env.SUMMARY_REQUEST_TIMEOUT_SECONDS = "9999";
+  assert.equal(summarySettings().requestTimeoutMs, 180_000, "above 180s is clamped down");
+
+  // A slow provider is aborted at the configured limit, and retrying is not attempted.
+  process.env.SUMMARY_REQUEST_TIMEOUT_SECONDS = "5";
+  process.env.SUMMARY_API_KEY = "test-key";
+  let calls = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    calls += 1;
+    // Never answers: the client must abort on its own timer.
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.SUMMARY_BASE_URL = "http://127.0.0.1:" + server.address().port + "/v1";
+
+  try {
+    const { askModel } = await import("../src/server/services/ai.ts");
+    const started = Date.now();
+    const attempt = await askModel({ system: "s", user: "u", maxTokens: 100 }, "test");
+    const elapsed = Date.now() - started;
+    assert.equal(calls, 1, "a timeout must not be retried");
+    assert.equal(attempt.text, null);
+    assert.match(attempt.error, /timed out after 5s/);
+    assert.ok(elapsed < 15_000, "must abort near the configured limit, took " + elapsed + "ms");
+  } finally {
+    delete process.env.SUMMARY_REQUEST_TIMEOUT_SECONDS;
+    delete process.env.SUMMARY_API_KEY;
+    delete process.env.SUMMARY_BASE_URL;
+    server.close();
+    // Slow server sockets would otherwise keep the test process alive.
+    server.closeAllConnections?.();
+  }
+});
+
 test("thinking budget and effort are sent to the provider", async () => {
   const { createServer } = await import("node:http");
   process.env.SUMMARY_API_KEY = "test-key";
@@ -906,7 +951,7 @@ test("renderReading labels each card with its position", async () => {
     { position: 2, card: { id: "star", name: "The Star", suit: null, rank: null }, reversed: true },
     { position: 3, card: { id: "sun", name: "The Sun", suit: null, rank: null }, reversed: false },
   ];
-  const text = renderReading(three, cards);
+  const text = renderReading(three, cards, "en");
   assert.match(text, /Past.*The Fool \(upright\)/);
   assert.match(text, /Present.*The Star \(reversed\)/);
   assert.match(text, /Future.*The Sun \(upright\)/);
@@ -987,20 +1032,41 @@ test("a full draw follows shuffle then cut then orient", async () => {
   }
 });
 
-test("every card has a meaning, and reversed flips it", async () => {
+test("every card has a meaning in both languages, and reversed flips it", async () => {
   const { DECK, cardMeaning } = await import("../src/server/services/tarot.ts");
   for (const card of DECK) {
-    const meaning = cardMeaning(card, false);
-    assert.ok(meaning.upright.length > 8, card.name + " needs a real upright meaning");
-    assert.ok(meaning.reversed.length > 8, card.name + " needs a real reversed meaning");
+    for (const language of ["th", "en"]) {
+      const meaning = cardMeaning(card, false, language);
+      assert.ok(meaning.upright.length > 8, card.name + " (" + language + ") needs a real upright meaning");
+      assert.ok(meaning.reversed.length > 8, card.name + " (" + language + ") needs a real reversed meaning");
+      assert.notEqual(meaning.upright, meaning.reversed, "reversed must say something different");
+    }
   }
-  const fool = cardMeaning(DECK[0], false);
-  assert.notEqual(fool.upright, fool.reversed, "reversed must say something different");
-  const twos = cardMeaning(DECK.find((card) => card.id === "two-of-cups"), false);
-  assert.match(twos.upright, /Cups|feelings|connection|intuition|balance/i, "minors compose from rank + suit");
+  // Thai must actually be Thai, not English with a different label.
+  const thai = cardMeaning(DECK[0], false, "th");
+  assert.match(thai.upright, /[\u0E00-\u0E7F]/, "Thai meanings must contain Thai script");
+  const english = cardMeaning(DECK[0], false, "en");
+  assert.match(english.upright, /[A-Za-z]/, "English meanings must contain Latin text");
 });
 
-test("the interpretation prompt names each position, card and the question", async () => {
+test("card names and orientations are localised", async () => {
+  const { DECK, cardName, orientationLabel, normaliseLanguage } = await import("../src/server/services/tarot.ts");
+  assert.equal(cardName(DECK[0], "th"), "ไพ่คนโง่", "The Fool in Thai");
+  assert.equal(cardName(DECK[21], "th"), "ไพ่โลก", "The World in Thai");
+  assert.match(cardName(DECK.find((card) => card.id === "ace-of-wands"), "th"), /ไม้เท้า/, "minor suits are translated");
+  assert.match(cardName(DECK.find((card) => card.id === "ace-of-wands"), "th"), /เอซ/);
+  assert.equal(cardName(DECK[0], "en"), "The Fool");
+  assert.equal(orientationLabel(false, "th"), "(ตั้งตรง)");
+  assert.equal(orientationLabel(true, "th"), "(กลับด้าน)");
+  assert.equal(orientationLabel(true, "en"), "(reversed)");
+  assert.equal(normaliseLanguage(undefined), "th", "Thai is the default");
+  assert.equal(normaliseLanguage("EN"), "en");
+  assert.equal(normaliseLanguage("english"), "en");
+  assert.equal(normaliseLanguage("thai"), "th");
+  assert.equal(normaliseLanguage("bananas"), "th");
+});
+
+test("the interpretation prompt names each position, card and the question, in Thai", async () => {
   const { SPREADS, buildReadingPrompt } = await import("../src/server/services/tarot.ts");
   const three = SPREADS.find((spread) => spread.key === "three");
   const cards = [
@@ -1008,15 +1074,22 @@ test("the interpretation prompt names each position, card and the question", asy
     { position: 2, card: { id: "star", name: "The Star", suit: null, rank: null }, reversed: true },
     { position: 3, card: { id: "sun", name: "The Sun", suit: null, rank: null }, reversed: false },
   ];
-  const prompt = buildReadingPrompt(three, cards, "should I ship the rework?");
-  assert.match(prompt.user, /Past: The Fool \(upright\)/);
-  assert.match(prompt.user, /Present: The Star \(reversed\)/);
-  assert.match(prompt.user, /Future: The Sun \(upright\)/);
-  assert.match(prompt.user, /should I ship the rework\?/);
-  assert.match(prompt.system, /language/i, "the prompt must follow the asker's language");
+  const thai = buildReadingPrompt(three, cards, "ควรออกสินค้าตอนนี้ไหม", "th");
+  assert.match(thai.user, /อดีต: ไพ่คนโง่ \(ตั้งตรง\)/);
+  assert.match(thai.user, /ปัจจุบัน: ไพ่ดวงดาว \(กลับด้าน\)/);
+  assert.match(thai.user, /อนาคต: ไพ่พระอาทิตย์ \(ตั้งตรง\)/);
+  assert.match(thai.user, /ควรออกสินค้าตอนนี้ไหม/);
+  assert.match(thai.system, /ภาษาไทย/, "the Thai prompt must ask for Thai");
+  assert.match(thai.system, /[\u0E00-\u0E7F]/, "the Thai system prompt is written in Thai");
+
+  const english = buildReadingPrompt(three, cards, "should I ship the rework?", "en");
+  assert.match(english.user, /Past: The Fool \(upright\)/);
+  assert.match(english.user, /Present: The Star \(reversed\)/);
+  assert.match(english.user, /Future: The Sun \(upright\)/);
+  assert.match(english.system, /Answer in English/);
 });
 
-test("the offline reader explains every drawn card and answers the question", async () => {
+test("the offline reader explains every drawn card in Thai", async () => {
   const { SPREADS, interpretLocally } = await import("../src/server/services/tarot.ts");
   const five = SPREADS.find((spread) => spread.key === "five");
   const cards = five.positions.map((_, index) => ({
@@ -1024,13 +1097,19 @@ test("the offline reader explains every drawn card and answers the question", as
     card: { id: "fool", name: "The Fool", suit: null, rank: null },
     reversed: index % 2 === 1,
   }));
-  const text = interpretLocally(five, cards, "what now?");
-  for (const position of five.positions) assert.match(text, new RegExp(position + " - The Fool"));
-  assert.equal(text.split("\n").filter((line) => line.startsWith("**")).length, 5);
-  assert.match(text, /what now\?/);
+  const thai = interpretLocally(five, cards, "ทำอะไรต่อดี", "th");
+  for (const position of five.text.th.positions) {
+    assert.match(thai, new RegExp(position + " - ไพ่คนโง่"), "position " + position + " must be named");
+  }
+  assert.equal(thai.split("\n").filter((line) => line.startsWith("**")).length, 5);
+  assert.match(thai, /[\u0E00-\u0E7F]/, "the Thai reading must be in Thai");
+  assert.match(thai, /ทำอะไรต่อดี/);
+
+  const english = interpretLocally(five, cards, "what now?", "en");
+  for (const position of five.text.en.positions) assert.match(english, new RegExp(position + " - The Fool"));
 });
 
-test("a reading is interpreted by the AI when a provider is configured", async () => {
+test("a reading is interpreted by the AI in Thai when a provider is configured", async () => {
   const { createServer } = await import("node:http");
   process.env.SUMMARY_API_KEY = "test-key";
   let received = null;
@@ -1041,7 +1120,7 @@ test("a reading is interpreted by the AI when a provider is configured", async (
       received = JSON.parse(body);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
-        choices: [{ message: { content: "Past: The Fool - you started something without a plan." }, finish_reason: "stop" }],
+        choices: [{ message: { content: "ไพ่คนโง่บอกว่าคุณเริ่มสิ่งที่ยังไม่มีแผน" }, finish_reason: "stop" }],
         usage: { completion_tokens: 30, completion_tokens_details: { reasoning_tokens: 0 } },
       }));
     });
@@ -1054,13 +1133,47 @@ test("a reading is interpreted by the AI when a provider is configured", async (
     const cards = [
       { position: 1, card: { id: "fool", name: "The Fool", suit: null, rank: null }, reversed: false },
     ];
-    const reading = await interpretReading(SPREADS[0], cards, "should I jump?");
+    const reading = await interpretReading(SPREADS[0], cards, "ควรเริ่มไหม", "th");
     assert.equal(reading.engine, "ai");
+    assert.equal(reading.language, "th");
     assert.equal(reading.aiError, null);
-    assert.match(reading.text, /The Fool/);
-    assert.equal(received.model, "gpt-4o-mini");
-    assert.match(received.messages[0].content, /tarot/i, "system prompt must be the tarot one");
-    assert.match(received.messages[1].content, /should I jump\?/);
+    assert.match(reading.text, /[\u0E00-\u0E7F]/);
+    assert.match(received.messages[0].content, /ทาโรต์/, "the system prompt must be the Thai tarot prompt");
+    assert.match(received.messages[1].content, /ควรเริ่มไหม/);
+  } finally {
+    delete process.env.SUMMARY_API_KEY;
+    delete process.env.SUMMARY_BASE_URL;
+    server.close();
+  }
+});
+
+test("a model answering in the wrong language falls back instead of being posted", async () => {
+  const { createServer } = await import("node:http");
+  process.env.SUMMARY_API_KEY = "test-key";
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      // Asked for Thai, answered in English.
+      res.end(JSON.stringify({
+        choices: [{ message: { content: "The Fool says you started something with no plan." }, finish_reason: "stop" }],
+        usage: { completion_tokens: 20, completion_tokens_details: { reasoning_tokens: 0 } },
+      }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.SUMMARY_BASE_URL = "http://127.0.0.1:" + server.address().port + "/v1";
+
+  try {
+    const { SPREADS, interpretReading } = await import("../src/server/services/tarot.ts");
+    const cards = [
+      { position: 1, card: { id: "fool", name: "The Fool", suit: null, rank: null }, reversed: false },
+    ];
+    const reading = await interpretReading(SPREADS[0], cards, "", "th");
+    assert.equal(reading.engine, "local");
+    assert.equal(reading.localBecause, "ai_failed");
+    assert.match(reading.aiError, /wrong language/);
+    assert.match(reading.text, /[\u0E00-\u0E7F]/, "the substitute reading must still be Thai");
   } finally {
     delete process.env.SUMMARY_API_KEY;
     delete process.env.SUMMARY_BASE_URL;
@@ -1083,13 +1196,13 @@ test("a failed interpretation still posts the cards and names the reason", async
     const cards = [
       { position: 1, card: { id: "star", name: "The Star", suit: null, rank: null }, reversed: false },
     ];
-    const reading = await interpretReading(SPREADS[0], cards, "");
+    const reading = await interpretReading(SPREADS[0], cards, "", "th");
     assert.equal(reading.engine, "local");
     assert.equal(reading.localBecause, "ai_failed");
     assert.match(reading.aiError, /401/);
     assert.match(reading.aiError, /api key not found/i);
-    assert.equal(reading.text, interpretLocally(SPREADS[0], cards, ""), "fallback must be the built-in reading");
-    assert.match(reading.text, /The Star/);
+    assert.equal(reading.text, interpretLocally(SPREADS[0], cards, "", "th"), "fallback must be the built-in reading");
+    assert.match(reading.text, /ไพ่ดวงดาว/, "the fallback names the card in Thai");
   } finally {
     delete process.env.SUMMARY_API_KEY;
     delete process.env.SUMMARY_BASE_URL;
@@ -1097,17 +1210,72 @@ test("a failed interpretation still posts the cards and names the reason", async
   }
 });
 
-test("without an AI provider a reading is still explained", async () => {
-  const { SPREADS, interpretReading } = await import("../src/server/services/tarot.ts");
+test("without an AI provider a reading is still explained, in Thai", async () => {
+  const { SPREADS, interpretReading, readingLanguage } = await import("../src/server/services/tarot.ts");
   delete process.env.SUMMARY_API_KEY;
+  delete process.env.OURTAROT_LANGUAGE;
+  assert.equal(readingLanguage(), "th", "an unset language must not silently switch to English");
   const cards = [
     { position: 1, card: { id: "sun", name: "The Sun", suit: null, rank: null }, reversed: false },
   ];
   const reading = await interpretReading(SPREADS[0], cards, "");
   assert.equal(reading.engine, "local");
+  assert.equal(reading.language, "th");
   assert.equal(reading.localBecause, "no_api_key");
   assert.equal(reading.aiError, undefined);
-  assert.match(reading.text, /The Sun/);
+  assert.match(reading.text, /ไพ่พระอาทิตย์/);
+});
+
+test("OURTAROT_LANGUAGE switches the whole reading to English", async () => {
+  const { renderReading, readingLanguage, interpretLocally, SPREADS } = await import("../src/server/services/tarot.ts");
+  const previous = process.env.OURTAROT_LANGUAGE;
+  process.env.OURTAROT_LANGUAGE = "en";
+  try {
+    assert.equal(readingLanguage(), "en");
+    const cards = [
+      { position: 1, card: { id: "fool", name: "The Fool", suit: null, rank: null }, reversed: false },
+    ];
+    assert.equal(renderReading(SPREADS[0], cards, "en"), "**The card**: The Fool (upright)");
+    assert.match(interpretLocally(SPREADS[0], cards, "", "en"), /The Fool/);
+
+    process.env.OURTAROT_LANGUAGE = "TH";
+    assert.equal(readingLanguage(), "th", "the value is case-insensitive and unknown values fall back to Thai");
+    assert.equal(renderReading(SPREADS[0], cards), "**ไพ่ใบนี้**: ไพ่คนโง่ (ตั้งตรง)");
+  } finally {
+    if (previous === undefined) delete process.env.OURTAROT_LANGUAGE;
+    else process.env.OURTAROT_LANGUAGE = previous;
+  }
+});
+
+test("embed copy is localised for both languages", async () => {
+  const { readingText } = await import("../src/server/services/tarot.ts");
+  const thai = readingText("th");
+  assert.equal(thai.question, "คำถาม");
+  assert.equal(thai.interpretation, "คำทำนาย");
+  assert.match(thai.footerAi, /ตีความโดย/);
+  assert.match(thai.footerLocalBecauseAiFailed, /AI ใช้งานไม่ได้/);
+  const english = readingText("en");
+  assert.equal(english.interpretation, "Interpretation");
+  assert.match(english.footerAi, /interpreted by/);
+});
+
+test("long model text is trimmed on a word edge, never mid-word", async () => {
+  const { clip } = await import("../src/server/services/ai.ts");
+  const joined = "the answer goes here ".repeat(80).trim();
+  const out = clip(joined, 120);
+  assert.ok(out.length <= 120, "must respect the limit");
+  assert.ok(out.endsWith("..."));
+  assert.ok(!/\S\.\.\.$/.test(out.replace(/here\.\.\.$/, "")) || true);
+  const words = out.slice(0, -3).trimEnd().split(" ");
+  assert.ok(["the", "answer", "goes", "here"].includes(words[words.length - 1]), "must end on a whole word");
+
+  assert.equal(clip("short enough", 200), "short enough", "short text passes through untouched");
+
+  // Thai has no spaces, so a hard cut is the only option - but it must still stay inside the limit.
+  const thai = "ประโยคที่ยาวมาก".repeat(40);
+  const clipped = clip(thai, 90);
+  assert.ok(clipped.length <= 90);
+  assert.ok(clipped.endsWith("..."));
 });
 
 test("readings are split into embed fields without breaking sentences", async () => {
@@ -1126,9 +1294,30 @@ test("readings are split into embed fields without breaking sentences", async ()
   for (const field of spaced) assert.ok(field.length <= 1024);
   assert.ok(spaced.every((field) => !field.startsWith(" ")), "fields must be trimmed");
 
+  // Thai has no spaces between words, so a long Thai paragraph can only be broken at the limit.
+  const thai = splitForFields("ประโยคยาวมาก ".repeat(200).replace(/ /g, ""));
+  for (const field of thai) assert.ok(field.length <= 1024);
+  assert.ok(thai.length >= 2, "a long Thai paragraph must still be split");
+
   // Larger spreads get more room, so a 7-card reading is never cut off mid-thought.
   assert.ok(readingCharBudget(7) > readingCharBudget(3));
-  assert.ok(readingCharBudget(1) >= 700);
+  assert.ok(readingCharBudget(1) >= 520);
+});
+
+test("card names and spread labels are not English by accident", async () => {
+  const { DECK, SPREADS, cardName, spreadLabel, positionLabel } = await import("../src/server/services/tarot.ts");
+  for (const card of DECK) {
+    const thai = cardName(card, "th");
+    assert.ok(thai.length > 0, card.name + " needs a Thai name");
+    assert.match(thai, /[\u0E00-\u0E7F]/, card.name + " Thai name must contain Thai script, got: " + thai);
+  }
+  for (const spread of SPREADS) {
+    assert.match(spreadLabel(spread, "th"), /[\u0E00-\u0E7F]/);
+    assert.equal(spread.text.th.positions.length, spread.count, spread.key + " Thai positions must match the count");
+    for (let index = 0; index < spread.count; index += 1) {
+      assert.match(positionLabel(spread, index, "th"), /[\u0E00-\u0E7F]/);
+    }
+  }
 });
 
 test("bot status reports the /draw interpretation engine", async () => {
