@@ -9,6 +9,7 @@ import {
   type Interaction,
   ChannelType,
   DiscordAPIError,
+  EmbedBuilder,
   Events,
   GatewayIntentBits,
   MessageFlags,
@@ -23,6 +24,7 @@ import type { ChannelCreateInput, ChannelPatchInput, RoleCreateInput, RolePatchI
 import { demoStructure } from './demo/structure.js';
 import { handleReactionEvent } from './services/reactionRoles.js';
 import { buildCommands } from './bot-commands.js';
+import { drawCards, readingSignature, renderReading, spreadByKey, SPREADS, TarotError } from './services/tarot.js';
 import { buildSummaryEmbed, collectMessages, isAllowedChannel, parseMessageCount, relativeWindow, summarize, SUMMARY_LIMITS } from './services/summarizer.js';
 export * from './services/structure.js';
 import type { DiscordMember, GuildChannel, GuildRole, ModAction } from '../shared/types.js';
@@ -522,6 +524,38 @@ async function handleSummarize(interaction: ChatInputCommandInteraction): Promis
   }
 }
 
+async function handleDraw(interaction: ChatInputCommandInteraction): Promise<void> {
+  const spreadKey = interaction.options.getString('spread') ?? 'three';
+  const spread = spreadByKey(spreadKey) ?? SPREADS[1]!;
+  const question = interaction.options.getString('question')?.trim() ?? '';
+  const isPrivate = interaction.options.getBoolean('private') ?? false;
+
+  await interaction.deferReply({ flags: isPrivate ? MessageFlags.Ephemeral : undefined });
+
+  try {
+    const cards = await drawCards(spread.count);
+    const embed = new EmbedBuilder()
+      .setTitle('Tarot reading - ' + spread.label)
+      .setColor(0x8f6bff)
+      .setDescription(renderReading(spread, cards))
+      .setFooter({ text: 'crabLouge tarot' });
+
+    if (question) embed.addFields({ name: 'Question', value: question.slice(0, 200) });
+
+    await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
+    console.log('[bot] /draw ' + interaction.user.username + ' -> ' + readingSignature(cards));
+  } catch (error) {
+    const message =
+      error instanceof TarotError
+        ? error.code === 'not_configured'
+          ? 'Tarot drawing is not configured on this bot (OURTAROT_API_KEY missing).'
+          : 'The cards are unavailable right now: ' + error.message
+        : 'The cards are unavailable right now.';
+    console.error('[bot] /draw failed:', error instanceof Error ? error.message : error);
+    await interaction.editReply(message).catch(() => undefined);
+  }
+}
+
 async function handleInteraction(interaction: Interaction): Promise<void> {
   if (!interaction.isChatInputCommand()) return;
   if (interaction.commandName === 'mod') {
@@ -530,6 +564,10 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
   if (interaction.commandName === 'summarize') {
     await handleSummarize(interaction);
+    return;
+  }
+  if (interaction.commandName === 'draw') {
+    await handleDraw(interaction);
     return;
   }
   if (interaction.commandName === 'crab') {

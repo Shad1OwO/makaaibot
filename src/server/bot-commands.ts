@@ -55,6 +55,27 @@ export function buildCommands() {
         .setDescription("Only show the summary to you (default: post it in the channel)")
         .setRequired(false),
     );
+  const draw = new SlashCommandBuilder()
+    .setName("draw")
+    .setDescription("Draw tarot cards for a reading")
+    .addStringOption((option) =>
+      option
+        .setName("spread")
+        .setDescription("How many cards to draw")
+        .addChoices(
+          { name: "One card", value: "single" },
+          { name: "Past - Present - Future", value: "three" },
+          { name: "Cross (5 cards)", value: "five" },
+          { name: "Horseshoe (7 cards)", value: "seven" },
+        )
+        .setRequired(false),
+    )
+    .addStringOption((option) =>
+      option.setName("question").setDescription("What are you asking the cards?").setMaxLength(200).setRequired(false),
+    )
+    .addBooleanOption((option) =>
+      option.setName("private").setDescription("Only show the reading to you").setRequired(false),
+    );
   const crab = new SlashCommandBuilder().setName("crab").setDescription("CrabLouge control panel");
-  return [mod.toJSON(), summarize.toJSON(), crab.toJSON()];
+  return [mod.toJSON(), summarize.toJSON(), draw.toJSON(), crab.toJSON()];
 }

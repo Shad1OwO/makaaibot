@@ -612,7 +612,7 @@ test("the registration path and the panel catalogue agree on every command", asy
   // /mod and /crab while the panel advertised /summarize. There must be exactly one source.
   const { buildCommands } = await import("../src/server/bot-commands.ts");
   const catalogue = buildCommands().map((command) => command.name).sort();
-  assert.deepEqual(catalogue, ["crab", "mod", "summarize"]);
+  assert.deepEqual(catalogue, ["crab", "draw", "mod", "summarize"]);
 
   const fs = await import("node:fs");
   const botSource = fs.readFileSync(new URL("../src/server/bot.ts", import.meta.url), "utf8");
@@ -873,6 +873,116 @@ test("thinking budget and effort are sent to the provider", async () => {
   } finally {
     delete process.env.SUMMARY_THINKING_BUDGET;
     delete process.env.SUMMARY_ANSWER_TOKENS;
+    server.close();
+  }
+});
+
+test("tarot deck has 78 unique cards in API index order", async () => {
+  const { DECK, DECK_SIZE, cardAt } = await import("../src/server/services/tarot.ts");
+  assert.equal(DECK_SIZE, 78);
+  assert.equal(new Set(DECK.map((card) => card.id)).size, 78, "every card id must be unique");
+  assert.equal(DECK[0].name, "The Fool");
+  assert.equal(DECK[21].name, "The World");
+  assert.equal(DECK[22].name, "Ace of Wands");
+  assert.equal(DECK[77].name, "King of Pentacles");
+  assert.equal(cardAt(0).suit, null, "major arcana has no suit");
+  assert.equal(cardAt(22).suit, "Wands");
+  assert.deepEqual(cardAt(999), { id: "unknown", name: "Unknown card", suit: null, rank: null }, "out-of-range index must not throw");
+});
+
+test("every spread has one label per card position", async () => {
+  const { SPREADS } = await import("../src/server/services/tarot.ts");
+  assert.ok(SPREADS.length >= 4);
+  for (const spread of SPREADS) {
+    assert.equal(spread.positions.length, spread.count, spread.key + " position count must match card count");
+  }
+});
+
+test("renderReading labels each card with its position", async () => {
+  const { SPREADS, renderReading } = await import("../src/server/services/tarot.ts");
+  const three = SPREADS.find((spread) => spread.key === "three");
+  const cards = [
+    { position: 1, card: { id: "fool", name: "The Fool", suit: null, rank: null }, reversed: false },
+    { position: 2, card: { id: "star", name: "The Star", suit: null, rank: null }, reversed: true },
+    { position: 3, card: { id: "sun", name: "The Sun", suit: null, rank: null }, reversed: false },
+  ];
+  const text = renderReading(three, cards);
+  assert.match(text, /Past.*The Fool \(upright\)/);
+  assert.match(text, /Present.*The Star \(reversed\)/);
+  assert.match(text, /Future.*The Sun \(upright\)/);
+  assert.equal(text.split("\n").length, 3);
+});
+
+test("drawCards rejects counts outside the deck", async () => {
+  const { drawCards } = await import("../src/server/services/tarot.ts");
+  await assert.rejects(() => drawCards(0), /between 1 and 78/);
+  await assert.rejects(() => drawCards(79), /between 1 and 78/);
+  await assert.rejects(() => drawCards(1.5), /between 1 and 78/);
+});
+
+test("tarot client maps provider errors into readable messages", async () => {
+  const { createServer } = await import("node:http");
+  process.env.OURTAROT_API_KEY = "test-key";
+  const server = createServer((req, res) => {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "invalid_api_key", message: "API Key ไม่ถูกต้องหรือถูกลบแล้ว" } }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.OURTAROT_API_BASE_URL = "http://127.0.0.1:" + server.address().port;
+
+  try {
+    const { drawCards, TarotError } = await import("../src/server/services/tarot.ts");
+    await assert.rejects(
+      () => drawCards(3),
+      (error) => {
+        assert.ok(error instanceof TarotError, "should be a TarotError");
+        assert.equal(error.code, "invalid_api_key");
+        assert.match(error.message, /API Key/);
+        return true;
+      },
+    );
+  } finally {
+    delete process.env.OURTAROT_API_KEY;
+    delete process.env.OURTAROT_API_BASE_URL;
+    server.close();
+  }
+});
+
+test("a full draw follows shuffle then cut then orient", async () => {
+  const { createServer } = await import("node:http");
+  const calls = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      const payload = JSON.parse(body);
+      calls.push(payload.action);
+      res.writeHead(200, { "content-type": "application/json" });
+      if (payload.action === "shuffle") {
+        res.end(JSON.stringify({ order: Array.from({ length: 78 }, (_, index) => 77 - index) }));
+      } else if (payload.action === "cut") {
+        assert.ok(Array.isArray(payload.order), "cut must receive the shuffled order");
+        res.end(JSON.stringify({ cutIndex: 39, order: payload.order }));
+      } else {
+        res.end(JSON.stringify({ reversed: Array.from({ length: payload.count }, (_, index) => index % 2 === 1) }));
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.OURTAROT_API_KEY = "test-key";
+  process.env.OURTAROT_API_BASE_URL = "http://127.0.0.1:" + server.address().port;
+
+  try {
+    const { drawCards } = await import("../src/server/services/tarot.ts");
+    const cards = await drawCards(3);
+    assert.deepEqual(calls, ["shuffle", "cut", "orient"], "must call the API in deck order");
+    assert.equal(cards.length, 3);
+    assert.equal(cards[0].card.name, "King of Pentacles", "uses the shuffled order");
+    assert.equal(cards[1].reversed, true);
+    assert.equal(cards[2].reversed, false);
+  } finally {
+    delete process.env.OURTAROT_API_KEY;
+    delete process.env.OURTAROT_API_BASE_URL;
     server.close();
   }
 });

@@ -20,6 +20,21 @@ const clientSecret = trimValue(process.env.DISCORD_CLIENT_SECRET);
 const botToken = trimValue(process.env.DISCORD_BOT_TOKEN);
 
 const oauthConfigured = Boolean(clientId && clientSecret);
+
+/* ------------------------------------------------------------------- tarot */
+
+export interface TarotSettings {
+  baseUrl: string;
+  apiKey: string;
+  enabled: boolean;
+}
+
+/** /draw settings, resolved per call so .env edits apply without a rebuild. */
+export function tarotSettings(): TarotSettings {
+  const baseUrl = ((process.env.OURTAROT_API_BASE_URL ?? "").trim() || "https://ourtarot.vercel.app").replace(/\/$/, "");
+  const apiKey = (process.env.OURTAROT_API_KEY ?? "").trim();
+  return { baseUrl, apiKey, enabled: Boolean(apiKey) };
+}
 const panelPassword = trimValue(process.env.PANEL_PASSWORD);
 const trustLocal = bool(process.env.PANEL_TRUST_LOCAL);
 const trustAllowRemote = bool(process.env.PANEL_TRUST_ALLOW_REMOTE);

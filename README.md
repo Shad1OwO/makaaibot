@@ -161,6 +161,7 @@ Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, an
 | `/mod member ban|kick|timeout|warn` | Moderate a member; every action is written to the same case log the panel shows |
 | `/mod history` | Check a member's active timeout case |
 | `/summarize messages:<2-200> private:<true|false>` | Read the previous messages in the channel and post a summary |
+| `/draw spread:<single|three|five|seven> question:<text> private:<bool>` | Tarot reading drawn from the OurTarot API |
 | `/crab` | Link to the panel |
 
 ### /summarize
@@ -237,6 +238,25 @@ Guardrails: 30-second cooldown per channel, count clamped to 2-500, `SUMMARY_ALL
 specific channels, a 45-second hard timeout, one retry on transient provider errors, and `private:true` keeps the
 result ephemeral. Requires the
 **Read Message History** permission (already in the invite link).
+
+### /draw
+
+```text
+/draw spread:three question:should I ship the rework this cycle?
+```
+
+Calls `OURTAROT_API_KEY`-protected `https://ourtarot.vercel.app/api/draw` in the order the service expects -
+`shuffle(78, rounds=3)` -> `cut(order)` -> `orient(count)` - and maps the returned deck indices (0-77) onto the
+standard 78-card tarot deck. Four spreads are built in: one card, Past/Present/Future, a 5-card cross and a 7-card
+horseshoe. `private:true` keeps the reading ephemeral.
+
+```dotenv
+OURTAROT_API_KEY=your-key
+OURTAROT_API_BASE_URL=https://ourtarot.vercel.app   # optional override
+```
+
+With no key the command is registered but replies that drawing is not configured. Provider errors (bad key, service
+down, timeout) surface as readable messages instead of failing silently.
 
 ## Panel access modes
 
