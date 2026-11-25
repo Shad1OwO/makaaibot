@@ -146,7 +146,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 <Avatar name={session.user.username} src={session.user.avatarUrl} size={28} hue={hueFor(session.user.id)} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[12.5px] text-fg">{session.user.globalName ?? session.user.username}</p>
-                  <p className="truncate text-[10.5px] text-fg-dim">{session.user.demo ? "demo session" : "signed in"}</p>
+                  <p className="truncate text-[10.5px] text-fg-dim">{sessionLabel(session.user)}</p>
                 </div>
                 <button
                   onClick={async () => {
@@ -232,4 +232,11 @@ function MobileBar() {
     </div>
   );
 }
+function sessionLabel(user: { demo?: boolean; local?: boolean; mode?: string }): string {
+  if (user.local) {
+    return user.mode === "trust" ? "local access (no login)" : "panel password";
+  }
+  return user.demo ? "demo session" : "Discord account";
+}
+
 export { NAV, guildHref };

@@ -154,6 +154,37 @@ npm start                 # single port: serves the panel AND the API
 Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, and keep `SESSION_SECRET` stable
 (changing it invalidates every session). Global slash commands may take up to an hour to appear - use
 `DISCORD_DEV_GUILD_ID` to test instantly. Changing `DISCORD_BOT_TOKEN` requires a restart.
+## Panel access modes
+
+By default the panel asks you to sign in with Discord, because only Discord knows which servers that person may
+manage. If this panel runs on your own machine you can skip that entirely:
+
+| `AUTH_MODE` | What happens |
+| --- | --- |
+| `discord` | OAuth2 sign-in. Each request re-checks Manage Server against Discord. Best when the panel is shared or exposed. |
+| `password` | One shared password from `PANEL_PASSWORD`. You get the servers the **bot** is in, with no Discord identity. |
+| `trust` | No sign-in at all. Only accepted from loopback (this machine). |
+| `demo` | No Discord connection; seeded sample data. |
+
+Leave `AUTH_MODE` empty and CrabLouge auto-detects: OAuth credentials -> `discord`, a `PANEL_PASSWORD` -> `password`,
+`PANEL_TRUST_LOCAL=1` -> `trust`, otherwise `demo`.
+
+```dotenv
+# single-machine install, nothing to type
+AUTH_MODE=trust
+
+# or a shared password (works from other devices, e.g. a phone on your LAN)
+AUTH_MODE=password
+PANEL_PASSWORD=pick-something-long
+```
+
+Password mode grants access to every server the bot is in, records audit entries as `panel-admin`, and throttles
+to 5 failed attempts per 10 minutes per IP. `PANEL_PASSWORD` accepts a plain string or a scrypt hash
+(`scrypt$salt$hash`). Trust mode refuses non-loopback connections unless you also set
+`PANEL_TRUST_ALLOW_REMOTE=1` - there is no credential at all in that mode, so do that only on a network you control.
+
+Session cookies are still HMAC-signed and `httpOnly` in every mode; local logins simply carry no Discord token.
+
 ## Scripts
 
 | Command | Description |

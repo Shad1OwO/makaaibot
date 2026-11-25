@@ -3,11 +3,38 @@ import { forbidden, notFound, unauthorized } from "../lib/http.js";
 import { idParamSchema } from "../../shared/schemas.js";
 import { readSession } from "../auth/session.js";
 import { config } from "../config.js";
+import { localSession } from "../auth/local.js";
 
-/** Attaches the session (if any) to the request without enforcing auth. */
+/**
+ * Attaches a session to every request.
+ * In trust mode (panel only reachable from this machine) a synthetic local session
+ * is attached immediately, so no sign-in is needed.
+ */
 export function attachSession(req: Request, _res: Response, next: NextFunction): void {
-  req.session = readSession(req);
+  const stored = readSession(req);
+  if (stored) {
+    req.session = stored;
+    next();
+    return;
+  }
+  if (config.trustMode && isLoopback(req)) {
+    req.session = localSession();
+    next();
+    return;
+  }
+  req.session = null;
   next();
+}
+
+export function isLoopbackHost(host: string): boolean {
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+/** True when the request originates from this machine (IPv4/IPv6 loopback). */
+export function isLoopback(req: Request): boolean {
+  const address = req.ip ?? req.socket.remoteAddress ?? "";
+  const normalized = address.replace(/^::ffff:/, "");
+  return normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost";
 }
 
 export function requireSession(req: Request, _res: Response, next: NextFunction): void {
@@ -39,7 +66,7 @@ export function methodGuard(allowed: string[]) {
 /** Resolves the guild id + Discord resources for /api/guilds/:guildId routes. */
 export async function requireGuild(req: Request, _res: Response, next: NextFunction): Promise<void> {
   try {
-    const session = req.session ?? readSession(req);
+    const session = req.session ?? readSession(req) ?? ((config.trustMode && isLoopback(req)) ? localSession() : null);
     if (!session) {
       next(unauthorized());
       return;

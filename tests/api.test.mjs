@@ -21,6 +21,48 @@ async function call(pathname, init = {}) {
   return { status: response.status, body };
 }
 
+async function withServer(env, fn) {
+  const port = 4400 + Math.floor(Math.random() * 300);
+  const dir = mkdtempSync(path.join(tmpdir(), "crablouge-mode-"));
+  const base = "http://127.0.0.1:" + port;
+  const child = spawn(process.execPath, ["node_modules/tsx/dist/cli.mjs", "src/server/index.ts"], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      PUBLIC_URL: base,
+      DATABASE_PATH: path.join(dir, "mode.db"),
+      SESSION_SECRET: "mode-test-secret",
+      DEMO_MODE: "0",
+      DISCORD_CLIENT_ID: "1538005611038375966",
+      DISCORD_CLIENT_SECRET: "test-secret",
+      DISCORD_BOT_TOKEN: "",
+      ...env,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let cookie = "";
+  const call = async (pathname, init = {}) => {
+    const headers = { ...(init.body ? { "content-type": "application/json" } : {}), ...(cookie ? { cookie } : {}), ...(init.headers || {}) };
+    const response = await fetch(base + pathname, { ...init, headers });
+    for (const value of response.headers.getSetCookie()) cookie = value.split(";")[0];
+    const text = await response.text();
+    let body;
+    try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+    return { status: response.status, body, headers: response.headers };
+  };
+  for (let i = 0; i < 40; i += 1) {
+    try { if ((await fetch(base + "/api/health")).ok) break; } catch { /* booting */ }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  try {
+    return await fn(call, base);
+  } finally {
+    child.kill();
+    await new Promise((resolve) => child.once("exit", resolve));
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* windows lock */ }
+  }
+}
+
 async function waitForHealth(attempts) {
   for (let i = 0; i < attempts; i += 1) {
     try {
@@ -369,6 +411,67 @@ test("reaction panel changes are audited", async () => {
   const actions = audit.body.items.map((entry) => entry.action);
   assert.ok(actions.includes("reaction.panel.create"));
   assert.ok(actions.includes("reaction.panel.delete"));
+});
+
+test("password mode rejects a wrong password and accepts the right one", async () => {
+  await withServer({ AUTH_MODE: "password", PANEL_PASSWORD: "correct-horse" }, async (call) => {
+    const session = await call("/api/session");
+    assert.equal(session.body.user, null);
+    assert.equal(session.body.authMode, "password");
+    assert.equal(session.body.passwordEnabled, true);
+
+    const wrong = await call("/auth/password", { method: "POST", body: JSON.stringify({ password: "nope" }) });
+    assert.equal(wrong.status, 403);
+
+    const ok = await call("/auth/password", { method: "POST", body: JSON.stringify({ password: "correct-horse" }) });
+    assert.equal(ok.status, 200);
+
+    const after = await call("/api/session");
+    assert.ok(after.body.user, "should be signed in after the password");
+    assert.equal(after.body.user.local, true);
+
+    const guilds = await call("/api/guilds");
+    assert.equal(guilds.status, 200, "local sessions may list bot servers");
+
+    const out = await call("/auth/logout", { method: "POST", body: "{}" });
+    assert.equal(out.status, 200);
+    const loggedOut = await call("/api/session");
+    assert.equal(loggedOut.body.user, null);
+  });
+});
+
+test("password mode rate-limits repeated failures", async () => {
+  await withServer({ AUTH_MODE: "password", PANEL_PASSWORD: "correct-horse" }, async (call) => {
+    for (let i = 0; i < 5; i += 1) {
+      const attempt = await call("/auth/password", { method: "POST", body: JSON.stringify({ password: "wrong-" + i }) });
+      assert.equal(attempt.status, 403);
+    }
+    const blocked = await call("/auth/password", { method: "POST", body: JSON.stringify({ password: "correct-horse" }) });
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.body.error.message, /too many/i);
+  });
+});
+
+test("trust mode needs no credential over loopback", async () => {
+  await withServer({ AUTH_MODE: "trust" }, async (call) => {
+    const session = await call("/api/session");
+    assert.equal(session.body.authMode, "trust");
+    assert.ok(session.body.user, "trust mode attaches a session automatically");
+    assert.equal(session.body.user.local, true);
+    const guilds = await call("/api/guilds");
+    assert.equal(guilds.status, 200);
+  });
+});
+
+test("password login is rejected when the panel uses discord mode", async () => {
+  await withServer({ AUTH_MODE: "discord" }, async (call) => {
+    const session = await call("/api/session");
+    assert.equal(session.body.authMode, "discord");
+    assert.equal(session.body.passwordEnabled, false);
+    const attempt = await call("/auth/password", { method: "POST", body: JSON.stringify({ password: "anything" }) });
+    assert.equal(attempt.status, 403);
+    assert.equal((await call("/api/guilds")).status, 401);
+  });
 });
 
 test("signing out clears the session", async () => {

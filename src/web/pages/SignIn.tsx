@@ -1,8 +1,8 @@
 import { useCallback, useState } from "react";
-import { ArrowRight, Compass, ShieldCheck, Sparkles, Terminal } from "lucide-react";
+import { ArrowRight, Compass, KeyRound, ShieldCheck, Sparkles, Terminal } from "lucide-react";
 import { api } from "../lib/api";
 import { useApp } from "../state/app";
-import { Button, Panel } from "../components/ui";
+import { Button, Field, Panel, inputClass } from "../components/ui";
 
 const PREVIEW_ROWS = [
   { label: "ban", who: "scam_advert", note: "DM advertising", time: "2m ago", color: "#ff9f9a" },
@@ -12,11 +12,13 @@ const PREVIEW_ROWS = [
 ];
 
 export function SignIn() {
-  const { session, reloadSession, toast, navigate } = useApp();
+  const { session, reloadSession, toast } = useApp();
   const [busy, setBusy] = useState(false);
+  const [password, setPassword] = useState("");
   const sessionReady = session !== null;
   const demoMode = session?.demoMode ?? false;
   const oauth = session?.oauthConfigured ?? false;
+  const authMode = session?.authMode ?? "demo";
 
   const startDemo = useCallback(async () => {
     setBusy(true);
@@ -31,6 +33,37 @@ export function SignIn() {
     }
   }, [reloadSession, toast]);
 
+  const submitPassword = useCallback(
+    async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (!password.trim()) return;
+      setBusy(true);
+      try {
+        await api.passwordLogin(password);
+        setPassword("");
+        reloadSession();
+        toast("Signed in", "ok");
+      } catch (error) {
+        toast(error instanceof Error ? error.message : "Sign-in failed", "error");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [password, reloadSession, toast],
+  );
+
+  const badge = !sessionReady
+    ? "Connecting to the panel..."
+    : authMode === "trust"
+      ? "Local trust mode - no sign-in needed"
+      : authMode === "password"
+        ? "Password protected"
+        : demoMode
+          ? "Demo workspace ready"
+          : oauth
+            ? "Connected to Discord"
+            : "Discord credentials not configured";
+
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-[1240px] flex-col justify-center px-5 py-12">
       <div className="grid gap-8 lg:grid-cols-[1.15fr_0.85fr] lg:items-center">
@@ -40,13 +73,7 @@ export function SignIn() {
               <span className="absolute inset-0 animate-ping rounded-full bg-sea-400/60" />
               <span className="relative size-1.5 rounded-full bg-sea-400" />
             </span>
-            {!sessionReady
-              ? "Connecting to the panel..."
-              : demoMode
-                ? "Demo workspace ready"
-                : oauth
-                  ? "Connected to Discord"
-                  : "Discord credentials not configured"}
+            {badge}
           </div>
           <h1 className="font-display text-[42px] leading-[1.04] font-semibold tracking-[-0.03em] text-fg">
             Run your Discord
@@ -58,26 +85,61 @@ export function SignIn() {
             every action back into Discord.
           </p>
 
-          <div className="mt-7 flex flex-wrap items-center gap-2.5">
-            {oauth ? (
-              <a href="/auth/discord">
-                <Button variant="primary" size="md" className="h-11 px-5 text-[14px]">
-                  Continue with Discord <ArrowRight className="size-4" />
-                </Button>
-              </a>
-            ) : null}
-            {sessionReady && demoMode ? (
-              <Button
-                variant={oauth ? "secondary" : "primary"}
-                size="md"
-                className="h-11 px-5 text-[14px]"
-                loading={busy}
-                onClick={startDemo}
-              >
-                {oauth ? "Explore the demo workspace" : "Enter demo workspace"}
-                <ArrowRight className="size-4" />
+          {authMode === "password" ? (
+            <form onSubmit={submitPassword} className="mt-7 w-full max-w-[360px] space-y-2.5">
+              <Field label="Panel password">
+                {(id) => (
+                  <div className="relative">
+                    <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fg-dim" />
+                    <input
+                      id={id}
+                      type="password"
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      placeholder="The PANEL_PASSWORD from .env"
+                      className={inputClass + " pl-9"}
+                      autoComplete="current-password"
+                      autoFocus
+                    />
+                  </div>
+                )}
+              </Field>
+              <Button type="submit" variant="primary" size="md" className="h-11 w-full text-[14px]" loading={busy}>
+                Unlock the panel <ArrowRight className="size-4" />
               </Button>
-            ) : null}
+              <p className="text-[11.5px] leading-relaxed text-fg-dim">
+                Password mode grants access to every server the bot is in. Set AUTH_MODE=discord to require Discord sign-in instead.
+              </p>
+            </form>
+          ) : null}
+
+          <div className={authMode === "password" ? "mt-4" : "mt-7"}>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {authMode !== "password" && oauth ? (
+                <a href="/auth/discord">
+                  <Button variant="primary" size="md" className="h-11 px-5 text-[14px]">
+                    Continue with Discord <ArrowRight className="size-4" />
+                  </Button>
+                </a>
+              ) : null}
+              {authMode !== "password" && authMode !== "trust" && sessionReady && demoMode ? (
+                <Button
+                  variant={oauth ? "secondary" : "primary"}
+                  size="md"
+                  className="h-11 px-5 text-[14px]"
+                  loading={busy}
+                  onClick={startDemo}
+                >
+                  {oauth ? "Explore the demo workspace" : "Enter demo workspace"}
+                  <ArrowRight className="size-4" />
+                </Button>
+              ) : null}
+              {authMode === "discord" && oauth ? (
+                <span className="text-[11.5px] text-fg-dim">
+                  Sign-in proves which servers you are allowed to manage.
+                </span>
+              ) : null}
+            </div>
           </div>
 
           <div className="mt-8 grid max-w-[560px] grid-cols-1 gap-3 sm:grid-cols-3">

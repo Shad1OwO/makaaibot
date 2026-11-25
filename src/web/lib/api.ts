@@ -70,6 +70,8 @@ function query(params: Record<string, string | number | undefined | null>): stri
 export const api = {
   session: () => request<SessionResponse>("/api/session"),
   demoLogin: () => request<{ ok: boolean }>("/auth/demo", { method: "POST", body: "{}" }),
+  passwordLogin: (password: string) =>
+    request<{ ok: boolean }>("/auth/password", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST", body: "{}" }),
   guilds: () => request<GuildSummary[]>("/api/guilds"),
   overview: (guildId: string) => request<OverviewStats>("/api/guilds/" + guildId + "/overview"),

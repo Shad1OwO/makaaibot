@@ -82,6 +82,8 @@ export function createSession(input: {
   refreshToken?: string | null;
   tokenExpiresAt?: string | null;
   demo?: boolean;
+  /** Shared-password or trust-mode session: no Discord token, full bot-wide access. */
+  local?: boolean;
 }): StoredSession {
   const sid = randomBytes(24).toString("base64url");
   const now = nowIso();
@@ -124,6 +126,13 @@ export function pruneSessions(): void {
   db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(nowIso());
 }
 
+export const LOCAL_SID_PREFIX = "local:";
+
+/** Create a cookie-backed local (password/trust) session id. */
+export function setLocalSessionCookie(res: Response, label: string): void {
+  setSessionCookie(res, LOCAL_SID_PREFIX + label);
+}
+
 export function setSessionCookie(res: Response, sid: string): void {
   res.cookie(COOKIE_NAME, sign(sid), {
     httpOnly: true,
@@ -143,7 +152,28 @@ export function readSession(req: Request): StoredSession | null {
   if (!raw) return null;
   const sid = unsign(raw);
   if (!sid) return null;
+  if (sid.startsWith(LOCAL_SID_PREFIX)) {
+    // Password/trust sessions live in the cookie only; no database row is needed.
+    const { localSession } = localSessionModule();
+    return localSession(sid.slice(LOCAL_SID_PREFIX.length) || "local-admin");
+  }
   return getSession(sid);
+}
+
+/** Lazily import the local session factory to avoid a circular module dependency. */
+function localSessionModule(): { localSession: (label?: string) => StoredSession } {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return localAuthFactory;
+}
+
+let localAuthFactory: { localSession: (label?: string) => StoredSession } = {
+  localSession: () => {
+    throw new Error("local auth module was not initialised");
+  },
+};
+
+export function registerLocalSessionFactory(factory: { localSession: (label?: string) => StoredSession }): void {
+  localAuthFactory = factory;
 }
 
 export function sessionUser(session: StoredSession): SessionUser {

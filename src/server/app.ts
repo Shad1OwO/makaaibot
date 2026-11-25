@@ -3,8 +3,21 @@ import cookieParser from "cookie-parser";
 import path from "node:path";
 import { existsSync } from "node:fs";
 import { config } from "./config.js";
+
+function isLoopbackAddress(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    return isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackHost(host: string): boolean {
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
 import { HttpError } from "./lib/http.js";
-import { attachSession, requireGuild, requireSession } from "./middleware/guards.js";
+import { attachSession, isLoopback, requireGuild, requireSession } from "./middleware/guards.js";
 import { verifyOrigin } from "./middleware/origin.js";
 import { authRouter } from "./auth/routes.js";
 import { sessionRouter } from "./routes/session.js";
@@ -22,6 +35,24 @@ export function createApp() {
   const app = express();
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
+  // Trust mode is a single-machine convenience: refuse non-loopback callers outright.
+  if (config.trustMode && !config.trustAllowRemote) {
+    app.use((req, res, next) => {
+      const origin = req.get("origin");
+      const localOrigin = !origin || isLoopbackAddress(origin);
+      if (!isLoopback(req) || !localOrigin) {
+        res.status(403).json({
+          error: {
+            code: "loopback_only",
+            message:
+              "This panel runs in trust mode, which accepts connections from this machine only. Set AUTH_MODE=password (or discord) to allow remote access.",
+          },
+        });
+        return;
+      }
+      next();
+    });
+  }
   app.use(express.json({ limit: "256kb" }));
   app.use(cookieParser());
   app.use(verifyOrigin);

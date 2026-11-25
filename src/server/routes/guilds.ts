@@ -21,7 +21,7 @@ export const guildsRouter = Router();
 
 guildsRouter.get("/", async (req, res, next) => {
   try {
-    const session = readSession(req);
+    const session = req.session ?? readSession(req);
     if (!session) throw unauthorized();
     res.json(await listUserGuilds(session));
   } catch (error) {

@@ -214,7 +214,12 @@ export interface SessionUser {
   discriminator: string;
   avatarUrl: string | null;
   demo: boolean;
+  /** True for shared-password / trust-mode logins that never touched Discord. */
+  local?: boolean;
+  mode?: "discord" | "password" | "trust" | "demo";
 }
+
+export type AuthMode = "discord" | "password" | "trust" | "demo";
 
 export interface SessionResponse {
   user: SessionUser | null;
@@ -223,6 +228,11 @@ export interface SessionResponse {
   inviteUrl: string | null;
   appName: string;
   version: string;
+  authMode: AuthMode;
+  /** Password login is available. */
+  passwordEnabled: boolean;
+  /** No sign-in needed (loopback trust mode). */
+  trustMode: boolean;
 }
 
 export interface Paginated<T> {

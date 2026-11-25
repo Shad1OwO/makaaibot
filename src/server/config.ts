@@ -19,6 +19,28 @@ const clientSecret = trimValue(process.env.DISCORD_CLIENT_SECRET);
 const botToken = trimValue(process.env.DISCORD_BOT_TOKEN);
 
 const oauthConfigured = Boolean(clientId && clientSecret);
+const panelPassword = trimValue(process.env.PANEL_PASSWORD);
+const trustLocal = bool(process.env.PANEL_TRUST_LOCAL);
+const trustAllowRemote = bool(process.env.PANEL_TRUST_ALLOW_REMOTE);
+
+/**
+ * How people prove who they are.
+ *  - discord  : OAuth2 sign-in, per-server Manage Server checks (default)
+ *  - password : one shared panel password, full access to every server the bot is in
+ *  - trust    : no sign-in at all, only from loopback (single-machine installs)
+ *  - demo     : no Discord, sample data
+ */
+const explicitAuthMode = trimValue(process.env.AUTH_MODE).toLowerCase();
+const authMode: "discord" | "password" | "trust" | "demo" =
+  explicitAuthMode === "password" || explicitAuthMode === "trust" || explicitAuthMode === "discord"
+    ? explicitAuthMode
+    : trustLocal
+      ? "trust"
+      : panelPassword
+        ? "password"
+        : oauthConfigured
+          ? "discord"
+          : "demo";
 const explicitDemo = process.env.DEMO_MODE === undefined || process.env.DEMO_MODE === ""
   ? null
   : bool(process.env.DEMO_MODE);
@@ -41,6 +63,13 @@ export const config = {
   isProduction: process.env.NODE_ENV === "production",
   demoMode,
   oauthConfigured,
+  authMode,
+  panelPassword,
+  trustAllowRemote,
+  /** True when a shared password guards the panel. */
+  passwordMode: authMode === "password" && Boolean(panelPassword),
+  /** True when the panel is open without any sign-in (loopback only). */
+  trustMode: authMode === "trust",
   discord: {
     clientId,
     clientSecret,

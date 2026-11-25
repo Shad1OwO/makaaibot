@@ -5,6 +5,9 @@ import { createSession, setSessionCookie, clearSessionCookie, readSession, destr
 import { authorizeUrl, createState, verifyState } from "./tokens.js";
 import { avatarUrl, exchangeCode, fetchMe, fetchUserGuilds } from "./discord.js";
 import { DEMO_USER } from "../demo/fixtures.js";
+import { canAttempt, checkPanelPassword, localSessionUser, recordAttempt } from "./local.js";
+import { setLocalSessionCookie } from "./session.js";
+import { clientIp } from "../lib/http.js";
 import { seedDemoData } from "../demo/seed.js";
 
 export const authRouter = Router();
@@ -57,6 +60,45 @@ authRouter.get("/discord/callback", async (req, res) => {
   } catch (error) {
     console.error("[auth] callback failed:", error);
     res.redirect("/?auth=failed");
+  }
+});
+
+/** Shared-password sign-in. Only active when AUTH_MODE resolves to "password". */
+authRouter.post("/password", (req, res, next) => {
+  try {
+    if (!config.passwordMode) {
+      throw forbidden("Password sign-in is not enabled on this panel.");
+    }
+    const ip = clientIp(req);
+    if (!canAttempt(ip)) {
+      throw forbidden("Too many attempts. Wait a few minutes and try again.");
+    }
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (!password) {
+      throw badRequest("Enter the panel password.");
+    }
+    const ok = checkPanelPassword(password);
+    recordAttempt(ip, ok);
+    if (!ok) {
+      throw forbidden("That password is not correct.");
+    }
+    setLocalSessionCookie(res, "panel-admin");
+    res.json({ ok: true, mode: "password" });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** Trust mode: no credential at all; only reachable from loopback. */
+authRouter.get("/trust", (req, res, next) => {
+  try {
+    if (!config.trustMode) {
+      throw forbidden("This panel requires a sign-in.");
+    }
+    setLocalSessionCookie(res, "local-admin");
+    res.redirect("/");
+  } catch (error) {
+    next(error);
   }
 });
 

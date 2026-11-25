@@ -7,6 +7,8 @@ import type { GuildResources } from "../bot.js";
 import { botGuildIds, getGuildResources, isLive } from "../bot.js";
 import { DEMO_GUILDS } from "../demo/fixtures.js";
 import { getGuildRow, upsertGuild } from "../db/repos.js";
+import { isLocalSession } from "../auth/local.js";
+export { isLocalSession };
 import type { GuildSummary } from "../../shared/types.js";
 
 /** In demo mode all sample servers behave as fully manageable. */
@@ -20,7 +22,65 @@ function demoGuilds(): DiscordGuild[] {
   }));
 }
 
+/** Servers the bot itself is in, as plain guild records (used for local sessions). */
+export function botGuildsAsDiscordGuilds(): DiscordGuild[] {
+  return botGuildIds().map((id) => ({
+    id,
+    name: getGuildRow(id)?.name ?? "Discord server",
+    icon: null,
+    owner: false,
+    // A local operator is trusted with everything the bot can do, so report full permissions.
+    permissions: "2147483647",
+  }));
+}
+
 export async function listUserGuilds(session: StoredSession): Promise<GuildSummary[]> {
+  // Local logins (password mode / trust mode) manage everything the bot can reach.
+  if (isLocalSession(session)) {
+    if (!isLive()) {
+      return demoGuilds()
+        .map((guild) => ({
+          id: guild.id,
+          name: guild.name,
+          iconUrl: null,
+          memberCount: getGuildRow(guild.id)?.member_count ?? 0,
+          owner: true,
+          botPresent: true,
+          manageable: true,
+          configuredAt: getGuildRow(guild.id)?.joined_at ?? null,
+          readOnly: false,
+        }))
+        .sort((a, b) => b.memberCount - a.memberCount);
+    }
+    const guilds = botGuildsAsDiscordGuilds();
+    const summaries: GuildSummary[] = [];
+    for (const guild of guilds) {
+      const resources = await getGuildResources(guild.id);
+      if (!resources) continue;
+      upsertGuild({
+        id: guild.id,
+        name: resources.name,
+        iconUrl: null,
+        ownerId: null,
+        memberCount: resources.memberCount,
+        botPresent: true,
+      });
+      const row = getGuildRow(guild.id);
+      summaries.push({
+        id: guild.id,
+        name: resources.name,
+        iconUrl: resources.iconUrl,
+        memberCount: resources.memberCount,
+        owner: false,
+        botPresent: true,
+        manageable: true,
+        configuredAt: row?.joined_at ?? null,
+        readOnly: false,
+      });
+    }
+    return summaries.sort((a, b) => b.memberCount - a.memberCount);
+  }
+
   let guilds: DiscordGuild[];
   if (session.demo || !session.accessToken || !config.oauthConfigured) {
     if (session.demo) guilds = demoGuilds();
@@ -69,6 +129,22 @@ export async function listUserGuilds(session: StoredSession): Promise<GuildSumma
 }
 
 export async function requireGuildAccess(session: StoredSession, guildId: string): Promise<GuildResources> {
+  // Local logins trust the bot: anything the bot can see is fair game.
+  if (isLocalSession(session)) {
+    if (!session.demo && !botGuildIds().includes(guildId)) throw notFound("The bot is not in that server");
+    const resources = await getGuildResources(guildId);
+    if (!resources) throw notFound(session.demo ? "That server is not part of the demo data" : "The bot is not in that server");
+    upsertGuild({
+      id: guildId,
+      name: resources.name,
+      iconUrl: resources.iconUrl,
+      ownerId: null,
+      memberCount: resources.memberCount,
+      botPresent: true,
+    });
+    return resources;
+  }
+
   if (session.demo) {
     const resources = await getGuildResources(guildId);
     if (!resources) throw notFound("That server is not part of the demo data");
