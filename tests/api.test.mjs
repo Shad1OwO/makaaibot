@@ -697,6 +697,79 @@ test("AI failure is surfaced rather than silently swapped", async () => {
   void fs; void os; void path;
 });
 
+test("a reasoning model that spends its whole budget is retried with more tokens", async () => {
+  const { createServer } = await import("node:http");
+  process.env.SUMMARY_API_KEY = "test-key";
+  process.env.SUMMARY_BASE_URL = "http://127.0.0.1:0/v1";
+  process.env.SUMMARY_MODEL = "reasoner";
+
+  // Fake provider: first call burns the budget on reasoning, second call answers.
+  let calls = 0;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      calls += 1;
+      const requested = JSON.parse(body).max_tokens;
+      res.writeHead(200, { "content-type": "application/json" });
+      if (calls === 1) {
+        res.end(JSON.stringify({
+          choices: [{ message: { content: "" }, finish_reason: "length" }],
+          usage: { completion_tokens: requested, completion_tokens_details: { reasoning_tokens: requested } },
+        }));
+      } else {
+        res.end(JSON.stringify({
+          choices: [{ message: { content: "- they discussed the deploy" }, finish_reason: "stop" }],
+          usage: { completion_tokens: 40, completion_tokens_details: { reasoning_tokens: 10 } },
+        }));
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  process.env.SUMMARY_BASE_URL = "http://127.0.0.1:" + port + "/v1";
+
+  try {
+    const { summarizeWithApi } = await import("../src/server/services/summarizer.ts");
+    const now = Date.now();
+    const messages = [
+      { author: "a", content: "the deploy broke", createdAt: new Date(now).toISOString(), attachments: 0, isBot: false },
+      { author: "b", content: "looking at it now", createdAt: new Date(now).toISOString(), attachments: 0, isBot: false },
+    ];
+    const attempt = await summarizeWithApi(messages, {});
+    assert.equal(calls, 2, "should retry exactly once");
+    assert.ok(attempt.text && attempt.text.includes("deploy"), "retry should return the answer");
+  } finally {
+    server.close();
+  }
+});
+
+test("provider failures carry the status, finish reason and body for logging", async () => {
+  const { createServer } = await import("node:http");
+  const server = createServer((req, res) => {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "invalid_api_key", message: "api key not found" } }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.SUMMARY_API_KEY = "bad-key";
+  process.env.SUMMARY_BASE_URL = "http://127.0.0.1:" + server.address().port + "/v1";
+
+  try {
+    const { summarizeWithApi } = await import("../src/server/services/summarizer.ts");
+    const messages = [
+      { author: "a", content: "hello", createdAt: new Date().toISOString(), attachments: 0, isBot: false },
+    ];
+    const attempt = await summarizeWithApi(messages, {});
+    assert.equal(attempt.text, null);
+    assert.match(attempt.error, /401/);
+    assert.match(attempt.error, /api key not found/i);
+    assert.equal(attempt.detail.status, 401);
+    assert.match(attempt.detail.bodyPreview, /invalid_api_key/);
+  } finally {
+    server.close();
+  }
+});
+
 test("signing out clears the session", async () => {
   const out = await call("/auth/logout", { method: "POST", body: "{}" });
   assert.equal(out.status, 200);

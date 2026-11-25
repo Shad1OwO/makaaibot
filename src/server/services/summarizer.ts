@@ -225,17 +225,41 @@ export function buildTranscript(messages: SummaryMessage[]): { transcript: strin
   return { transcript: blocks.join("\n"), usedBotsOnly, omitted };
 }
 
-interface ChatCompletionResponse {
-  choices?: { message?: { content?: string } }[];
-  error?: { message?: string };
+interface ChoiceMessage {
+  content?: string | null;
+  reasoning_content?: string | null;
 }
 
+interface ChatCompletionResponse {
+  choices?: { message?: ChoiceMessage; finish_reason?: string }[];
+  usage?: { completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
+  error?: { message?: string; code?: string | number };
+}
+
+/** Detailed outcome of one provider call. */
 export interface AiAttempt {
   text: string | null;
   error: string | null;
+  /** Diagnostic fields echoed to the console so a failure can be understood. */
+  detail?: {
+    status?: number;
+    finishReason?: string | null;
+    completionTokens?: number;
+    reasoningTokens?: number;
+    bodyPreview?: string;
+  };
 }
 
-async function callProvider(messages: SummaryMessage[], context: SummaryContext): Promise<AiAttempt> {
+function preview(raw: string, limit = 400): string {
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  return collapsed.length > limit ? collapsed.slice(0, limit) + "..." : collapsed;
+}
+
+async function callProvider(
+  messages: SummaryMessage[],
+  context: SummaryContext,
+  tokenBudget: number,
+): Promise<AiAttempt> {
   const { transcript, usedBotsOnly, omitted } = buildTranscript(messages);
   if (transcript.trim().length === 0) return { text: null, error: "No readable text in this window" };
 
@@ -251,7 +275,7 @@ async function callProvider(messages: SummaryMessage[], context: SummaryContext)
   const body = {
     model: config.summary.model,
     temperature: 0.3,
-    max_tokens: 700,
+    max_tokens: tokenBudget,
     messages: [
       { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: scope + "\n\n" + transcript },
@@ -270,32 +294,98 @@ async function callProvider(messages: SummaryMessage[], context: SummaryContext)
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-    const payload = (await response.json().catch(() => null)) as ChatCompletionResponse | null;
-    if (!response.ok) {
-      const message = payload?.error?.message ?? "HTTP " + response.status;
-      return { text: null, error: String(message).slice(0, 200) };
+
+    // Read the body once, even on error, so the real provider message can be logged.
+    const rawText = await response.text();
+    let payload: ChatCompletionResponse | null = null;
+    try {
+      payload = rawText ? (JSON.parse(rawText) as ChatCompletionResponse) : null;
+    } catch {
+      payload = null;
     }
-    const text = payload?.choices?.[0]?.message?.content?.trim();
-    if (!text) return { text: null, error: "Provider returned an empty completion" };
-    return { text: text.length > 1200 ? text.slice(0, 1197) + "..." : text, error: null };
+
+    if (!response.ok) {
+      const providerMessage = payload?.error?.message ?? preview(rawText, 200);
+      return {
+        text: null,
+        error: "HTTP " + response.status + ": " + String(providerMessage).slice(0, 200),
+        detail: { status: response.status, bodyPreview: preview(rawText) },
+      };
+    }
+
+    if (!payload) {
+      return { text: null, error: "Provider returned non-JSON: " + preview(rawText, 120), detail: { status: response.status, bodyPreview: preview(rawText) } };
+    }
+
+    const choice = payload.choices?.[0];
+    const text = (choice?.message?.content ?? "").trim();
+    const usage = payload.usage;
+    const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens ?? 0;
+    const completionTokens = usage?.completion_tokens ?? 0;
+    const detail = {
+      status: response.status,
+      finishReason: choice?.finish_reason ?? null,
+      completionTokens,
+      reasoningTokens,
+      bodyPreview: preview(rawText),
+    };
+
+    if (text) {
+      return { text: text.length > 1200 ? text.slice(0, 1197) + "..." : text, error: null, detail };
+    }
+
+    // Reasoning models can spend the entire output budget thinking and return no content.
+    if (completionTokens > 0 && reasoningTokens >= completionTokens - 5) {
+      return {
+        text: null,
+        error: "Model used all " + completionTokens + " output tokens on reasoning and produced no answer (max_tokens too small for this model)",
+        detail,
+      };
+    }
+    return {
+      text: null,
+      error: "Provider returned an empty completion (finish_reason: " + (choice?.finish_reason ?? "none") + ")",
+      detail,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : "request failed";
     return {
       text: null,
-      error: message === "This operation was aborted" ? "Provider timed out" : message.slice(0, 200),
+      error: message === "This operation was aborted" ? "Provider timed out after 25s" : message.slice(0, 200),
+      detail: { bodyPreview: "request threw before a response was received" },
     };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-/** A transient failure (429, flaky network) should not drop the answer to the offline engine. */
-async function summarizeWithApi(messages: SummaryMessage[], context: SummaryContext): Promise<AiAttempt> {
+/**
+ * Retry policy: transient transport errors get one more try, and a reasoning model that burned
+ * its whole budget gets one retry with double the tokens - that is a budget problem, not a failure.
+ */
+export async function summarizeWithApi(messages: SummaryMessage[], context: SummaryContext): Promise<AiAttempt> {
   if (!config.summary.aiEnabled) return { text: null, error: "No SUMMARY_API_KEY configured" };
-  const first = await callProvider(messages, context);
-  if (first.text || !isRetryable(first.error)) return first;
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  return callProvider(messages, context);
+
+  const baseBudget = config.summary.maxTokens;
+  const first = await callProvider(messages, context, baseBudget);
+  if (first.text) return first;
+
+  const burnedOnReasoning = /output tokens on reasoning/i.test(first.error ?? "");
+  if (burnedOnReasoning) {
+    const biggerBudget = Math.min(8000, baseBudget * 2);
+    console.warn(
+      "[summary] " + first.error + " - retrying with max_tokens=" + biggerBudget,
+    );
+    const retry = await callProvider(messages, context, biggerBudget);
+    if (retry.text) return retry;
+    return { ...retry, error: (retry.error ?? "retry failed") + " (after raising max_tokens to " + biggerBudget + ")" };
+  }
+
+  if (isRetryable(first.error)) {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return callProvider(messages, context, baseBudget);
+  }
+  return first;
 }
 
 function isRetryable(error: string | null): boolean {
@@ -319,6 +409,18 @@ export async function summarize(
 
   const attempt = await summarizeWithApi(messages, context);
   if (!attempt.text) {
+    const d = attempt.detail;
+    console.error("[summary] AI summarisation failed:", attempt.error);
+    if (d) {
+      console.error(
+        "[summary] provider detail: status=" + (d.status ?? "n/a") +
+          " finish_reason=" + (d.finishReason ?? "n/a") +
+          " completion_tokens=" + (d.completionTokens ?? "n/a") +
+          " reasoning_tokens=" + (d.reasoningTokens ?? "n/a") +
+          " model=" + config.summary.model,
+      );
+      if (d.bodyPreview) console.error("[summary] provider body: " + d.bodyPreview);
+    }
     return { ...local, aiError: attempt.error, localBecause: "ai_failed" };
   }
   return { ...local, summary: attempt.text, engine: "ai", aiError: null };

@@ -58,14 +58,29 @@ const authMode: "discord" | "password" | "trust" | "demo" =
           : "demo";
 /* --------------------------------------------------------------- summarizer */
 
-const summaryApiKey = trimValue(process.env.SUMMARY_API_KEY || "");
-const summaryBaseUrl = trimValue(process.env.SUMMARY_BASE_URL) || "https://api.openai.com/v1";
-const summaryModel = trimValue(process.env.SUMMARY_MODEL) || "gpt-4o-mini";
-const summaryMaxMessages = Number(trimValue(process.env.SUMMARY_MAX_MESSAGES) || "200") || 200;
-const summaryAllowedChannels = trimValue(process.env.SUMMARY_ALLOWED_CHANNEL_IDS)
-  .split(",")
-  .map((value) => value.trim())
-  .filter(Boolean);
+/**
+ * Provider settings are read on every call rather than frozen at import, so a running
+ * process can be reconfigured (and tests can point at a fake endpoint safely).
+ */
+export function summarySettings() {
+  const apiKey = trimValue(process.env.SUMMARY_API_KEY || "");
+  const baseUrl = (trimValue(process.env.SUMMARY_BASE_URL) || "https://api.openai.com/v1").replace(/\/$/, "");
+  const maxMessages = Number(trimValue(process.env.SUMMARY_MAX_MESSAGES) || "200") || 200;
+  const maxTokens = Number(trimValue(process.env.SUMMARY_MAX_TOKENS) || "2000") || 2000;
+  const allowedChannelIds = trimValue(process.env.SUMMARY_ALLOWED_CHANNEL_IDS)
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  return {
+    apiKey,
+    baseUrl,
+    model: trimValue(process.env.SUMMARY_MODEL) || "gpt-4o-mini",
+    maxMessages: Math.min(500, Math.max(10, maxMessages)),
+    maxTokens: Math.min(8000, Math.max(300, maxTokens)),
+    allowedChannelIds,
+    aiEnabled: Boolean(apiKey),
+  };
+}
 
 const explicitDemo = process.env.DEMO_MODE === undefined || process.env.DEMO_MODE === ""
   ? null
@@ -104,15 +119,9 @@ export const config = {
     redirectUri: trimValue(process.env.DISCORD_REDIRECT_URI) || "http://localhost:4310/auth/discord/callback",
     devGuildId: trimValue(process.env.DISCORD_DEV_GUILD_ID) || null,
   },
-  summary: {
-    /** Empty key = the built-in extractive summarizer is used and no network call happens. */
-    apiKey: summaryApiKey,
-    baseUrl: summaryBaseUrl.replace(/\/$/, ""),
-    model: summaryModel,
-    maxMessages: Math.min(500, Math.max(10, summaryMaxMessages)),
-    allowedChannelIds: summaryAllowedChannels,
-    /** True when an LLM provider is configured. */
-    aiEnabled: Boolean(summaryApiKey),
+  /** Live view of the /summarize provider settings (see summarySettings()). */
+  get summary() {
+    return summarySettings();
   },
   webDist: path.resolve(rootDir, "dist/web"),
   version: "0.1.0",

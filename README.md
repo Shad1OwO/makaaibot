@@ -186,6 +186,18 @@ Two engines:
 The API prints which engine is active on boot (`/summarize: AI engine <model> @ <url>`), and the panel's
 **Bot status** page shows the same.
 
+When the provider fails, the console explains why instead of just degrading quietly:
+
+```text
+[summary] AI summarisation failed: HTTP 401: [code=invalid_api_key] api key not found
+[summary] provider detail: status=401 finish_reason=n/a completion_tokens=n/a reasoning_tokens=n/a model=deepseek-v4.1-flash-eco
+[summary] provider body: {"error":{"code":"invalid_api_key","message":"[code=invalid_api_key] api key not found",...}}
+```
+
+Reasoning models bill hidden "thinking" tokens against `max_tokens`. If a model spends the whole budget thinking it
+returns an empty completion - the bot detects that, retries once with `2x` the budget, and only falls back to the
+offline engine if that also fails. Raise `SUMMARY_MAX_TOKENS` if your model is especially chatty.
+
 Guardrails: 30-second cooldown per channel, count clamped to 2-500, `SUMMARY_ALLOWED_CHANNEL_IDS` can restrict it to
 specific channels, a 45-second hard timeout, one retry on transient provider errors, and `private:true` keeps the
 result ephemeral. Requires the
