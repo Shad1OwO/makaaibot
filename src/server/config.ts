@@ -2,6 +2,7 @@ import "dotenv/config";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { loadSettings } from "./settings.js";
 
 function bool(value: string | undefined, fallback = false): boolean {
   if (value === undefined) return fallback;
@@ -62,23 +63,92 @@ const authMode: "discord" | "password" | "trust" | "demo" =
  * Provider settings are read on every call rather than frozen at import, so a running
  * process can be reconfigured (and tests can point at a fake endpoint safely).
  */
-export function summarySettings() {
-  const apiKey = trimValue(process.env.SUMMARY_API_KEY || "");
-  const baseUrl = (trimValue(process.env.SUMMARY_BASE_URL) || "https://api.openai.com/v1").replace(/\/$/, "");
-  const maxMessages = Number(trimValue(process.env.SUMMARY_MAX_MESSAGES) || "200") || 200;
-  const maxTokens = Number(trimValue(process.env.SUMMARY_MAX_TOKENS) || "2000") || 2000;
-  const allowedChannelIds = trimValue(process.env.SUMMARY_ALLOWED_CHANNEL_IDS)
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
+export interface SummarizerSettings {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  /** Tokens reserved for hidden reasoning. 0 means "let the provider decide". */
+  thinkingBudget: number;
+  /** Tokens reserved for the visible answer. */
+  answerTokens: number;
+  /** Sum sent to the provider as max_tokens. */
+  maxTokens: number;
+  /** Optional hint some providers honour: minimal | low | medium | high. */
+  reasoningEffort: string | null;
+  maxMessages: number;
+  allowedChannelIds: string[];
+  aiEnabled: boolean;
+  /** Where the non-secret values came from, for logs. */
+  source: "env" | "settings.json" | "defaults";
+}
+
+function num(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const text = String(value ?? "").trim();
+  if (text === "") return null;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Resolve /summarize provider settings on every call.
+ * Precedence: environment variable > settings.json > built-in default.
+ * Budgets are split so the hidden thinking cannot eat the answer, which is what made
+ * reasoning models return an empty reply.
+ */
+export function summarySettings(): SummarizerSettings {
+  const file = loadSettings(rootDir).summarizer ?? {};
+  const envValue = (key: string) => trimValue(process.env[key]);
+
+  const baseUrl = (envValue("SUMMARY_BASE_URL") || file.baseUrl || "https://api.openai.com/v1").replace(/\/$/, "");
+  const model = envValue("SUMMARY_MODEL") || file.model || "gpt-4o-mini";
+
+  const envThinking = num(envValue("SUMMARY_THINKING_BUDGET"));
+  const fileThinking = num(file.thinkingBudget);
+  const thinkingBudget = Math.min(16_000, Math.max(0, envThinking ?? fileThinking ?? 0));
+
+  const envAnswer = num(envValue("SUMMARY_ANSWER_TOKENS"));
+  const fileAnswer = num(file.answerTokens);
+  const legacyMax = num(envValue("SUMMARY_MAX_TOKENS")) ?? num(file.maxTokens);
+  const answerTokens = Math.min(16_000, Math.max(128, envAnswer ?? fileAnswer ?? legacyMax ?? 2000));
+
+  const envEffort = (envValue("SUMMARY_REASONING_EFFORT") || file.reasoningEffort || "").toLowerCase();
+  const reasoningEffort = ["minimal", "low", "medium", "high"].includes(envEffort) ? envEffort : null;
+
+  const maxMessages = Math.min(500, Math.max(10, num(envValue("SUMMARY_MAX_MESSAGES")) ?? num(file.maxMessages) ?? 200));
+
+  const envChannels = envValue("SUMMARY_ALLOWED_CHANNEL_IDS");
+  const allowedChannelIds = envChannels
+    ? envChannels.split(",").map((value) => value.trim()).filter(Boolean)
+    : (file.allowedChannelIds ?? []).map((value) => String(value).trim()).filter(Boolean);
+
+  const apiKey = envValue("SUMMARY_API_KEY");
+
+  // Report which source actually decided the numbers, not merely that env has keys.
+  const fromEnv =
+    envThinking !== null ||
+    envAnswer !== null ||
+    Boolean(envValue("SUMMARY_MAX_TOKENS")) ||
+    Boolean(envValue("SUMMARY_REASONING_EFFORT")) ||
+    Boolean(envValue("SUMMARY_MODEL")) ||
+    Boolean(envValue("SUMMARY_BASE_URL")) ||
+    Boolean(envValue("SUMMARY_MAX_MESSAGES")) ||
+    Boolean(envValue("SUMMARY_ALLOWED_CHANNEL_IDS"));
+  const fromFile = !fromEnv && Object.keys(file).length > 0;
+  const source: SummarizerSettings["source"] = fromEnv ? "env" : fromFile ? "settings.json" : "defaults";
+
   return {
     apiKey,
     baseUrl,
-    model: trimValue(process.env.SUMMARY_MODEL) || "gpt-4o-mini",
-    maxMessages: Math.min(500, Math.max(10, maxMessages)),
-    maxTokens: Math.min(8000, Math.max(300, maxTokens)),
+    model,
+    thinkingBudget,
+    answerTokens,
+    maxTokens: Math.min(32_000, thinkingBudget + answerTokens),
+    reasoningEffort,
+    maxMessages,
     allowedChannelIds,
     aiEnabled: Boolean(apiKey),
+    source,
   };
 }
 

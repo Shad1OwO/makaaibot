@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CrabLouge settings",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "summarizer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {
+          "type": "string",
+          "description": "OpenAI-compatible base URL"
+        },
+        "model": {
+          "type": "string"
+        },
+        "thinkingBudget": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16000,
+          "description": "Tokens reserved for hidden reasoning"
+        },
+        "answerTokens": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 16000,
+          "description": "Tokens reserved for the visible answer"
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 32000,
+          "description": "Legacy total budget"
+        },
+        "reasoningEffort": {
+          "type": "string",
+          "enum": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "maxMessages": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 500
+        },
+        "allowedChannelIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

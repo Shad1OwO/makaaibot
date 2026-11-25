@@ -139,7 +139,14 @@ export function BotStatus() {
             </Chip>
             {bot.data.summarizer.model ? <Chip tone="neutral">{bot.data.summarizer.model}</Chip> : null}
             {bot.data.summarizer.baseUrl ? <Chip tone="neutral">{bot.data.summarizer.baseUrl}</Chip> : null}
+            <Chip tone="neutral">
+              thinking {bot.data.summarizer.thinkingBudget} + answer {bot.data.summarizer.answerTokens} tokens
+            </Chip>
+            {bot.data.summarizer.reasoningEffort ? (
+              <Chip tone="neutral">effort {bot.data.summarizer.reasoningEffort}</Chip>
+            ) : null}
             <Chip tone="neutral">max {bot.data.summarizer.maxMessages} messages</Chip>
+            <Chip tone="neutral">from {bot.data.summarizer.source}</Chip>
           </div>
         </Panel>
       ) : null}

@@ -185,6 +185,14 @@ export interface BotStatus {
     model: string | null;
     baseUrl: string | null;
     maxMessages: number;
+    /** Tokens reserved for hidden reasoning. */
+    thinkingBudget: number;
+    /** Tokens reserved for the visible answer. */
+    answerTokens: number;
+    /** reasoning_effort hint sent to the provider, when configured. */
+    reasoningEffort: string | null;
+    /** Which source supplied the values: env, settings.json or defaults. */
+    source: "env" | "settings.json" | "defaults";
   };
 }
 

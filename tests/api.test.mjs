@@ -770,6 +770,113 @@ test("provider failures carry the status, finish reason and body for logging", a
   }
 });
 
+test("token budgets combine into max_tokens and env beats settings.json", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = mkdtempSync(path.join(tmpdir(), "crablouge-settings-"));
+  const file = path.join(dir, "settings.json");
+  const previousFile = process.env.CRABLOUGE_SETTINGS_FILE;
+  process.env.CRABLOUGE_SETTINGS_FILE = file;
+
+  try {
+    const { summarySettings } = await import("../src/server/config.ts");
+    const { resetSettingsCache } = await import("../src/server/settings.ts");
+
+    // 1. settings.json supplies the budgets.
+    fs.writeFileSync(file, JSON.stringify({ summarizer: { thinkingBudget: 512, answerTokens: 1200, reasoningEffort: "low" } }));
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("SUMMARY_") && key !== "SUMMARY_API_KEY") delete process.env[key];
+    }
+    resetSettingsCache();
+    const fromFile = summarySettings();
+    assert.equal(fromFile.thinkingBudget, 512);
+    assert.equal(fromFile.answerTokens, 1200);
+    assert.equal(fromFile.maxTokens, 1712);
+    assert.equal(fromFile.reasoningEffort, "low");
+    assert.equal(fromFile.source, "settings.json");
+
+    // 2. Environment variables win per field.
+    process.env.SUMMARY_THINKING_BUDGET = "2048";
+    process.env.SUMMARY_ANSWER_TOKENS = "900";
+    process.env.SUMMARY_REASONING_EFFORT = "high";
+    const fromEnv = summarySettings();
+    assert.equal(fromEnv.thinkingBudget, 2048);
+    assert.equal(fromEnv.answerTokens, 900);
+    assert.equal(fromEnv.maxTokens, 2948);
+    assert.equal(fromEnv.reasoningEffort, "high");
+    assert.equal(fromEnv.source, "env");
+
+    // 3. An invalid effort value is ignored rather than sent to the provider.
+    process.env.SUMMARY_REASONING_EFFORT = "bananas";
+    const invalid = summarySettings();
+    assert.equal(invalid.reasoningEffort, null);
+
+    // 4. Legacy max-token knob still works when the split is absent.
+    delete process.env.SUMMARY_THINKING_BUDGET;
+    delete process.env.SUMMARY_ANSWER_TOKENS;
+    fs.writeFileSync(file, JSON.stringify({ summarizer: {} }));
+    process.env.SUMMARY_MAX_TOKENS = "1200";
+    resetSettingsCache();
+    const legacy = summarySettings();
+    assert.equal(legacy.answerTokens, 1200);
+    assert.equal(legacy.maxTokens, 1200);
+
+    // 5. Broken JSON is ignored and defaults apply.
+    fs.writeFileSync(file, "{ not json");
+    delete process.env.SUMMARY_MAX_TOKENS;
+    resetSettingsCache();
+    const broken = summarySettings();
+    assert.equal(broken.thinkingBudget, 0);
+    assert.equal(broken.answerTokens, 2000);
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("SUMMARY_")) delete process.env[key];
+    }
+    if (previousFile === undefined) delete process.env.CRABLOUGE_SETTINGS_FILE;
+    else process.env.CRABLOUGE_SETTINGS_FILE = previousFile;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("thinking budget and effort are sent to the provider", async () => {
+  const { createServer } = await import("node:http");
+  process.env.SUMMARY_API_KEY = "test-key";
+  process.env.SUMMARY_THINKING_BUDGET = "512";
+  process.env.SUMMARY_ANSWER_TOKENS = "900";
+  process.env.SUMMARY_REASONING_EFFORT = "low";
+
+  let received = null;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      received = JSON.parse(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: "- summary" }, finish_reason: "stop" }], usage: { completion_tokens: 8 } }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.SUMMARY_BASE_URL = "http://127.0.0.1:" + server.address().port + "/v1";
+
+  try {
+    const { summarizeWithApi } = await import("../src/server/services/summarizer.ts");
+    const messages = [{ author: "a", content: "hello", createdAt: new Date().toISOString(), attachments: 0, isBot: false }];
+    const attempt = await summarizeWithApi(messages, {});
+    assert.ok(attempt.text);
+    assert.equal(received.max_tokens, 1412, "max_tokens must be thinking + answer");
+    assert.equal(received.reasoning_effort, "low");
+
+    delete process.env.SUMMARY_REASONING_EFFORT;
+    await summarizeWithApi(messages, {});
+    assert.ok(!("reasoning_effort" in received), "effort must be omitted when not configured");
+  } finally {
+    delete process.env.SUMMARY_THINKING_BUDGET;
+    delete process.env.SUMMARY_ANSWER_TOKENS;
+    server.close();
+  }
+});
+
 test("signing out clears the session", async () => {
   const out = await call("/auth/logout", { method: "POST", body: "{}" });
   assert.equal(out.status, 200);

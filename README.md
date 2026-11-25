@@ -194,9 +194,44 @@ When the provider fails, the console explains why instead of just degrading quie
 [summary] provider body: {"error":{"code":"invalid_api_key","message":"[code=invalid_api_key] api key not found",...}}
 ```
 
-Reasoning models bill hidden "thinking" tokens against `max_tokens`. If a model spends the whole budget thinking it
-returns an empty completion - the bot detects that, retries once with `2x` the budget, and only falls back to the
-offline engine if that also fails. Raise `SUMMARY_MAX_TOKENS` if your model is especially chatty.
+### Thinking budget
+
+Reasoning models spend hidden "thinking" tokens before writing the answer. CrabLouge splits the budget so the
+thinking can never starve the reply:
+
+| Setting | Env | `settings.json` | Meaning |
+| --- | --- | --- | --- |
+| Thinking budget | `SUMMARY_THINKING_BUDGET` | `summarizer.thinkingBudget` | Tokens reserved for hidden reasoning (`0` = provider default) |
+| Answer tokens | `SUMMARY_ANSWER_TOKENS` | `summarizer.answerTokens` | Tokens reserved for the visible answer |
+| Reasoning effort | `SUMMARY_REASONING_EFFORT` | `summarizer.reasoningEffort` | Optional hint: `minimal`, `low`, `medium`, `high` |
+| Legacy total | `SUMMARY_MAX_TOKENS` | `summarizer.maxTokens` | Single total budget, used only when the split is absent |
+
+`max_tokens` sent to the provider is **thinking + answer**. If the model still burns the whole budget on reasoning
+it is retried once at double the budget, and only then falls back to the offline engine.
+
+Values can live in either place. **Environment variables win over `settings.json`**, which wins over defaults:
+
+```bash
+cp settings.example.json settings.json     # then edit
+```
+
+```json
+{
+  "summarizer": {
+    "model": "deepseek-v4.1-flash-eco",
+    "thinkingBudget": 512,
+    "answerTokens": 1500,
+    "reasoningEffort": "low"
+  }
+}
+```
+
+`settings.json` is optional, is re-read when it changes (no restart), and is validated against
+[settings.schema.json](settings.schema.json) - editors with JSON-schema support get completion and inline errors.
+A malformed file is reported once and ignored, never fatal.
+
+Verified against a live reasoning model: with the split in place a 25-message conversation summarises cleanly at
+`thinking=0, answer=2000` (5.2s) and again at `thinking=128, answer=1500` (6.6s) with no empty completion.
 
 Guardrails: 30-second cooldown per channel, count clamped to 2-500, `SUMMARY_ALLOWED_CHANNEL_IDS` can restrict it to
 specific channels, a 45-second hard timeout, one retry on transient provider errors, and `private:true` keeps the

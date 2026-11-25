@@ -272,8 +272,9 @@ async function callProvider(
     .filter(Boolean)
     .join(" ");
 
-  const body = {
-    model: config.summary.model,
+  const settings = config.summary;
+  const body: Record<string, unknown> = {
+    model: settings.model,
     temperature: 0.3,
     max_tokens: tokenBudget,
     messages: [
@@ -281,6 +282,9 @@ async function callProvider(
       { role: "user", content: scope + "\n\n" + transcript },
     ],
   };
+  // Providers differ: some honour reasoning_effort, others ignore it. Send it only when asked,
+  // so a provider that rejects unknown fields is never surprised.
+  if (settings.reasoningEffort) body.reasoning_effort = settings.reasoningEffort;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 25_000);
@@ -366,19 +370,26 @@ async function callProvider(
 export async function summarizeWithApi(messages: SummaryMessage[], context: SummaryContext): Promise<AiAttempt> {
   if (!config.summary.aiEnabled) return { text: null, error: "No SUMMARY_API_KEY configured" };
 
-  const baseBudget = config.summary.maxTokens;
+  const settings = config.summary;
+  const baseBudget = settings.maxTokens;
   const first = await callProvider(messages, context, baseBudget);
   if (first.text) return first;
 
   const burnedOnReasoning = /output tokens on reasoning/i.test(first.error ?? "");
   if (burnedOnReasoning) {
-    const biggerBudget = Math.min(8000, baseBudget * 2);
+    const biggerBudget = Math.min(32_000, baseBudget * 2);
     console.warn(
-      "[summary] " + first.error + " - retrying with max_tokens=" + biggerBudget,
+      "[summary] " + first.error + " - retrying with max_tokens=" + biggerBudget +
+        " (thinking " + settings.thinkingBudget + " + answer " + settings.answerTokens + ")",
     );
     const retry = await callProvider(messages, context, biggerBudget);
     if (retry.text) return retry;
-    return { ...retry, error: (retry.error ?? "retry failed") + " (after raising max_tokens to " + biggerBudget + ")" };
+    return {
+      ...retry,
+      error:
+        (retry.error ?? "retry failed") +
+        " (after raising max_tokens to " + biggerBudget + "; set SUMMARY_THINKING_BUDGET / SUMMARY_ANSWER_TOKENS or settings.json)",
+    };
   }
 
   if (isRetryable(first.error)) {
@@ -432,12 +443,21 @@ export function summarizerInfo(): {
   model: string | null;
   baseUrl: string | null;
   maxMessages: number;
+  thinkingBudget: number;
+  answerTokens: number;
+  reasoningEffort: string | null;
+  source: "env" | "settings.json" | "defaults";
 } {
+  const settings = config.summary;
   return {
-    engine: config.summary.aiEnabled ? "ai" : "local",
-    model: config.summary.aiEnabled ? config.summary.model : null,
-    baseUrl: config.summary.aiEnabled ? config.summary.baseUrl : null,
-    maxMessages: config.summary.maxMessages,
+    engine: settings.aiEnabled ? "ai" : "local",
+    model: settings.aiEnabled ? settings.model : null,
+    baseUrl: settings.aiEnabled ? settings.baseUrl : null,
+    maxMessages: settings.maxMessages,
+    thinkingBudget: settings.thinkingBudget,
+    answerTokens: settings.answerTokens,
+    reasoningEffort: settings.reasoningEffort,
+    source: settings.source,
   };
 }
 

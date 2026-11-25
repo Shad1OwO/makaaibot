@@ -1,0 +1,12 @@
+{
+  "$schema": "./settings.schema.json",
+  "summarizer": {
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "thinkingBudget": 0,
+    "answerTokens": 2000,
+    "reasoningEffort": "medium",
+    "maxMessages": 200,
+    "allowedChannelIds": []
+  }
+}

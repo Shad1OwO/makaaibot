@@ -37,7 +37,8 @@ async function main(): Promise<void> {
     const summary = summarizerInfo();
     console.log(
       summary.engine === "ai"
-        ? `[api] /summarize: AI engine ${summary.model} @ ${summary.baseUrl}`
+        ? `[api] /summarize: AI engine ${summary.model} @ ${summary.baseUrl} ` +
+          `(thinking ${summary.thinkingBudget} + answer ${summary.answerTokens} tokens, from ${summary.source})`
         : "[api] /summarize: offline engine (set SUMMARY_API_KEY for AI summaries)",
     );
     if (config.sessionSecretGenerated) {
