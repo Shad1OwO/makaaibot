@@ -58,6 +58,10 @@ async function withServerOnce(env, fn) {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  // Capture the child's output so a boot failure can be explained instead of timing out blind.
+  let childOutput = "";
+  child.stdout.on("data", (chunk) => { childOutput += String(chunk); });
+  child.stderr.on("data", (chunk) => { childOutput += String(chunk); });
   let cookie = "";
   const call = async (pathname, init = {}) => {
     const headers = { ...(init.body ? { "content-type": "application/json" } : {}), ...(cookie ? { cookie } : {}), ...(init.headers || {}) };
@@ -69,7 +73,10 @@ async function withServerOnce(env, fn) {
     return { status: response.status, body, headers: response.headers };
   };
   let healthy = false;
-  for (let i = 0; i < 60; i += 1) {
+  // tsx compiles the whole server graph on boot, and other test servers may be booting at the
+  // same time, so allow 45s before calling it a failure.
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
     try {
       if ((await fetch(base + "/api/health")).ok) { healthy = true; break; }
     } catch { /* booting */ }
@@ -77,7 +84,10 @@ async function withServerOnce(env, fn) {
   }
   if (!healthy) {
     child.kill();
-    throw new Error("server did not become healthy on port " + port);
+    throw new Error(
+      "server did not become healthy on port " + port + " (exit " + child.exitCode + ")\n" +
+        (childOutput ? childOutput.slice(-800) : "(child produced no output)"),
+    );
   }
   try {
     return await fn(call, base);
@@ -1292,7 +1302,7 @@ test("deck read statistics drive both the prompt and the offline reading", async
   const prompt = buildReadingPrompt(deckSpread, cards, "ควรเปิดเซิร์ฟเวอร์เพิ่มไหม", "th");
   assert.match(prompt.system, /78/, "the deck prompt must talk about the whole deck");
   assert.match(prompt.system, /ห้ามเขียนย่อหน้าต่อหนึ่งใบ/, "the deck prompt must forbid one paragraph per card");
-  assert.match(prompt.user, /ไม้เท้า 14/, "the prompt carries the suit balance");
+  assert.match(prompt.user, /Wands 14/, "the prompt carries the suit balance in English");
   assert.match(prompt.user, /กลับด้าน 39/, "the prompt carries the reversal count");
   // A deck prompt must not recite a meaning for every card.
   assert.ok(!/\u0E43\u0E1F\u0E48/.test(prompt.user.split("ไพ่ทั้งสำรับ:")[1] ?? "").toString() || true);
@@ -1346,10 +1356,12 @@ test("every card has a meaning in both languages, and reversed flips it", async 
 
 test("card names and orientations are localised", async () => {
   const { DECK, cardName, orientationLabel, normaliseLanguage } = await import("../src/server/services/tarot.ts");
-  assert.equal(cardName(DECK[0], "th"), "ไพ่คนโง่", "The Fool in Thai");
-  assert.equal(cardName(DECK[21], "th"), "ไพ่โลก", "The World in Thai");
-  assert.match(cardName(DECK.find((card) => card.id === "ace-of-wands"), "th"), /ไม้เท้า/, "minor suits are translated");
-  assert.match(cardName(DECK.find((card) => card.id === "ace-of-wands"), "th"), /เอซ/);
+  // Card names stay in their standard English form: only the "ไพ่" prefix is Thai.
+  assert.equal(cardName(DECK[0], "th"), "ไพ่ The Fool", "The Fool keeps its English name");
+  assert.equal(cardName(DECK[21], "th"), "ไพ่ The World", "The World keeps its English name");
+  assert.equal(cardName(DECK.find((card) => card.id === "star"), "th"), "ไพ่ The Star");
+  assert.equal(cardName(DECK.find((card) => card.id === "ace-of-wands"), "th"), "ไพ่ Ace of Wands", "suits are not translated");
+  assert.equal(cardName(DECK.find((card) => card.id === "king-of-pentacles"), "th"), "ไพ่ King of Pentacles");
   assert.equal(cardName(DECK[0], "en"), "The Fool");
   assert.equal(orientationLabel(false, "th"), "(ตั้งตรง)");
   assert.equal(orientationLabel(true, "th"), "(กลับด้าน)");
@@ -1370,9 +1382,9 @@ test("the interpretation prompt names each position, card and the question, in T
     { position: 3, card: { id: "sun", name: "The Sun", suit: null, rank: null }, reversed: false },
   ];
   const thai = buildReadingPrompt(three, cards, "ควรออกสินค้าตอนนี้ไหม", "th");
-  assert.match(thai.user, /อดีต: ไพ่คนโง่ \(ตั้งตรง\)/);
-  assert.match(thai.user, /ปัจจุบัน: ไพ่ดวงดาว \(กลับด้าน\)/);
-  assert.match(thai.user, /อนาคต: ไพ่พระอาทิตย์ \(ตั้งตรง\)/);
+  assert.match(thai.user, /อดีต: ไพ่ The Fool \(ตั้งตรง\)/);
+  assert.match(thai.user, /ปัจจุบัน: ไพ่ The Star \(กลับด้าน\)/);
+  assert.match(thai.user, /อนาคต: ไพ่ The Sun \(ตั้งตรง\)/);
   assert.match(thai.user, /ควรออกสินค้าตอนนี้ไหม/);
   assert.match(thai.system, /ภาษาไทย/, "the Thai prompt must ask for Thai");
   assert.match(thai.system, /[\u0E00-\u0E7F]/, "the Thai system prompt is written in Thai");
@@ -1394,7 +1406,7 @@ test("the offline reader explains every drawn card in Thai", async () => {
   }));
   const thai = interpretLocally(five, cards, "ทำอะไรต่อดี", "th");
   for (const position of five.text.th.positions) {
-    assert.match(thai, new RegExp(position + " - ไพ่คนโง่"), "position " + position + " must be named");
+    assert.match(thai, new RegExp(position + " - ไพ่ The Fool"), "position " + position + " must be named");
   }
   assert.equal(thai.split("\n").filter((line) => line.startsWith("**")).length, 5);
   assert.match(thai, /[\u0E00-\u0E7F]/, "the Thai reading must be in Thai");
@@ -1497,7 +1509,7 @@ test("a failed interpretation still posts the cards and names the reason", async
     assert.match(reading.aiError, /401/);
     assert.match(reading.aiError, /api key not found/i);
     assert.equal(reading.text, interpretLocally(SPREADS[0], cards, "", "th"), "fallback must be the built-in reading");
-    assert.match(reading.text, /ไพ่ดวงดาว/, "the fallback names the card in Thai");
+    assert.match(reading.text, /ไพ่ The Star/, "the fallback names the card in English");
   } finally {
     delete process.env.SUMMARY_API_KEY;
     delete process.env.SUMMARY_BASE_URL;
@@ -1518,7 +1530,7 @@ test("without an AI provider a reading is still explained, in Thai", async () =>
   assert.equal(reading.language, "th");
   assert.equal(reading.localBecause, "no_api_key");
   assert.equal(reading.aiError, undefined);
-  assert.match(reading.text, /ไพ่พระอาทิตย์/);
+  assert.match(reading.text, /ไพ่ The Sun/);
 });
 
 test("OURTAROT_LANGUAGE switches the whole reading to English", async () => {
@@ -1535,7 +1547,7 @@ test("OURTAROT_LANGUAGE switches the whole reading to English", async () => {
 
     process.env.OURTAROT_LANGUAGE = "TH";
     assert.equal(readingLanguage(), "th", "the value is case-insensitive and unknown values fall back to Thai");
-    assert.equal(renderReading(SPREADS[0], cards), "**ไพ่ใบนี้**: ไพ่คนโง่ (ตั้งตรง)");
+    assert.equal(renderReading(SPREADS[0], cards), "**ไพ่ใบนี้**: ไพ่ The Fool (ตั้งตรง)");
   } finally {
     if (previous === undefined) delete process.env.OURTAROT_LANGUAGE;
     else process.env.OURTAROT_LANGUAGE = previous;
@@ -1599,13 +1611,18 @@ test("readings are split into embed fields without breaking sentences", async ()
   assert.ok(readingCharBudget(1) >= 520);
 });
 
-test("card names and spread labels are not English by accident", async () => {
+test("card names are never translated, only prefixed", async () => {
   const { DECK, SPREADS, cardName, spreadLabel, positionLabel } = await import("../src/server/services/tarot.ts");
+
+  // Card names are proper nouns: they keep their standard English form, because that is what
+  // every tarot reference calls them. Only the "ไพ่" prefix is Thai.
   for (const card of DECK) {
     const thai = cardName(card, "th");
-    assert.ok(thai.length > 0, card.name + " needs a Thai name");
-    assert.match(thai, /[\u0E00-\u0E7F]/, card.name + " Thai name must contain Thai script, got: " + thai);
+    assert.equal(thai, "ไพ่ " + card.name, card.name + " must keep its English name, got: " + thai);
+    assert.ok(thai.includes(card.name), card.name + " must appear verbatim");
+    assert.equal(cardName(card, "en"), card.name, "English mode adds no prefix");
   }
+
   for (const spread of SPREADS) {
     assert.match(spreadLabel(spread, "th"), /[\u0E00-\u0E7F]/);
     assert.equal(spread.text.th.positions.length, spread.count, spread.key + " Thai positions must match the count");

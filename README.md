@@ -358,7 +358,8 @@ in a reading but mean different things.
 
 `spread:deck` draws all 78 cards. Writing 78 paragraphs would be unreadable and overflow Discord's embed limits, so:
 
-- the description becomes a compact card list (`ไพ่ราชินีเหรียญ · ไพ่ 2 เหรียญ · ...`, reversed cards marked `↺`)
+- the description becomes a compact card list (`ไพ่ Queen of Pentacles · ไพ่ Two of Pentacles · ...`, reversed
+  cards marked `↺`)
 - the model gets a **different prompt**: read the balance of suits, the major-arcana count and the reversal rate
   instead of one paragraph per card
 - the offline engine prints the same statistics (`สำรับครบ 78 ใบ · กลับด้าน 41 ใบ (53%)`)
@@ -376,16 +377,30 @@ Long spreads spill into a second `คำทำนาย (ต่อ)` field inste
 
 ### /draw language
 
-**Thai is the default** - card names, spread positions, orientation labels, the AI prompt and the offline meanings
-table are all Thai:
+**Thai is the default** - spread positions, orientation labels, the AI prompt and the offline meanings table are
+Thai, while card names stay in English:
 
 | | Thai (default) | English |
 | --- | --- | --- |
-| Card | ไพ่จักรพรรดินี | The Empress |
-| Minor | ไพ่ 6 ดาบ | Six of Swords |
+| Card | ไพ่ The Empress | The Empress |
+| Minor | ไพ่ Six of Swords | Six of Swords |
 | Orientation | (ตั้งตรง) / (กลับด้าน) | (upright) / (reversed) |
 | Position | อดีต · ปัจจุบัน · อนาคต | Past · Present · Future |
 | Field | คำทำนาย | Interpretation |
+
+**Card names are never translated.** `ไพ่ดวงดาว` is not "the Thai name for The Star" - the cards are proper
+nouns, and every tarot reference in every language calls them by their English names. Thai mode therefore keeps
+the name verbatim and only adds the `ไพ่` prefix, so a reading reads as Thai prose while the card itself is still
+recognisable:
+
+```text
+**อดีต**: ไพ่ The Star (ตั้งตรง)
+**ปัจจุบัน**: ไพ่ Six of Swords (กลับด้าน)
+```
+
+Suit names in deck statistics follow the same rule (`Wands 14 · Cups 14 · Swords 14 · Pentacles 14`), so the
+statistics line cannot disagree with the card names above it. The AI prompt states this explicitly, and the
+interpretation echoes the English name rather than inventing a Thai one.
 
 ```dotenv
 OURTAROT_LANGUAGE=th    # or en

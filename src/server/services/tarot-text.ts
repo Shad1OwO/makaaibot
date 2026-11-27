@@ -18,68 +18,25 @@ export function normaliseLanguage(value: string | null | undefined): TarotLangua
 
 /* ------------------------------------------------------------------ names */
 
-const MAJOR_NAMES_TH: Record<string, string> = {
-  fool: "ไพ่คนโง่",
-  magician: "ไพ่จอมเวทย์",
-  priestess: "ไพ่พระแม่นักบวช",
-  empress: "ไพ่จักรพรรดินี",
-  emperor: "ไพ่จักรพรรดิ",
-  hierophant: "ไพ่สังฆราช",
-  lovers: "ไพ่คู่รัก",
-  chariot: "ไพ่ราชรถ",
-  strength: "ไพ่พลัง",
-  hermit: "ไพ่ฤๅษี",
-  "wheel-of-fortune": "ไพ่วังวนแห่งโชคชะตา",
-  justice: "ไพ่ความยุติธรรม",
-  "hanged-man": "ไพ่คนถูกห้อย",
-  death: "ไพ่ความตาย",
-  temperance: "ไพ่ความพอดี",
-  devil: "ไพ่ปีศาจ",
-  tower: "ไพ่หอคอย",
-  star: "ไพ่ดวงดาว",
-  moon: "ไพ่พระจันทร์",
-  sun: "ไพ่พระอาทิตย์",
-  judgement: "ไพ่การพิพากษา",
-  world: "ไพ่โลก",
-};
+/**
+ * Card names stay in their standard English form - The Star, Six of Swords - because that is
+ * what the cards are called in every tarot reference. They keep the Thai "ไพ่" prefix so the
+ * sentence still reads as Thai, but nothing about the name itself is translated.
+ */
+const CARD_PREFIX_TH = "ไพ่ ";
 
-const RANK_NAMES_TH: Record<string, string> = {
-  Ace: "เอซ",
-  Two: "2",
-  Three: "3",
-  Four: "4",
-  Five: "5",
-  Six: "6",
-  Seven: "7",
-  Eight: "8",
-  Nine: "9",
-  Ten: "10",
-  Page: "เด็กหนุ่ม",
-  Knight: "อัศวิน",
-  Queen: "ราชินี",
-  King: "ราชา",
-};
-
-const SUIT_NAMES_TH: Record<string, string> = {
-  Wands: "ไม้เท้า",
-  Cups: "ถ้วย",
-  Swords: "ดาบ",
-  Pentacles: "เหรียญ",
-};
-
-/** Display name of one card: the Thai name is the default. */
+/** Display name of one card: English name with a Thai "ไพ่" prefix, or the plain name. */
 export function cardName(card: TarotCard, language: TarotLanguage = "th"): string {
-  if (language === "en") return card.name;
-  const major = MAJOR_NAMES_TH[card.id];
-  if (major) return major;
-  const rank = RANK_NAMES_TH[card.rank ?? ""] ?? "";
-  const suit = SUIT_NAMES_TH[card.suit ?? ""] ?? "";
-  if (!rank || !suit) return card.name;
-  // Numbers read cleaner with a space ("ไพ่ 10 ถ้วย"); the court cards and ace do not need one.
-  return /^[0-9]+$/.test(rank)
-    ? "ไพ่ " + rank + " " + suit
-    : "ไพ่" + rank + suit;
+  return language === "en" ? card.name : CARD_PREFIX_TH + card.name;
 }
+
+/** Suit labels for statistics: never translated either, so they match the card names. */
+export const SUIT_LABELS: Record<string, string> = {
+  Wands: "Wands",
+  Cups: "Cups",
+  Swords: "Swords",
+  Pentacles: "Pentacles",
+};
 
 /** "(ตั้งตรง)" / "(กลับด้าน)" - the orientation suffix shown next to a card. */
 export function orientationLabel(reversed: boolean, language: TarotLanguage = "th"): string {
@@ -224,6 +181,7 @@ const SYSTEM_PROMPT_TH = [
   "ชุด 3 ใบควรได้รายละเอียดมากกว่าชุด 7 ใบ ใช้พื้นที่กับใบที่สำคัญจริง ๆ ไม่ใช่แบ่งเท่ากันทุกตำแหน่ง",
   "เขียนให้เป็นรูปธรรมและติดดิน บอกถึงแนวโน้มและทางเลือก ไม่ใช่ความแน่นอน - ไม่สัญญาผลลัพธ์ ไม่ให้คำแนะนำทางการแพทย์ กฎหมาย หรือการเงิน และไม่ทำนายความตายหรือภัยพิบัติ",
   "การบอกชื่อไพ่มีประโยชน์ แต่การท่องรายการคีย์เวิร์ดนั้นไม่ใช่",
+  "เขียนชื่อไพ่เป็นภาษาอังกฤษเสมอตามที่ให้มา เช่น The Star, Six of Swords - ห้ามแปลชื่อไพ่เป็นไทย",
   "ห้ามทักทาย ห้ามอธิบายว่าถูกสั่งให้ทำอะไร และห้ามบอกว่าคุณเป็น AI",
   "ตอบเป็นภาษาไทยเท่านั้น แม้ว่าคำถามจะเขียนเป็นภาษาอังกฤษ",
   "เขียนไม่เกิน 900 ตัวอักษร",
@@ -236,6 +194,7 @@ const SYSTEM_PROMPT_EN = [
   "A three-card spread deserves more detail than a seven-card one: spend your space on the cards that matter, not equally on every position.",
   "Be concrete and grounded. Describe tendencies and choices, never certainties - no promises, no medical, legal or financial advice, no predictions of death or disaster.",
   "Naming the card is useful; reciting generic keyword lists is not.",
+  "Always use the English card names exactly as given: The Star, Six of Swords.",
   "Never greet, never explain what you were asked to do, never mention that you are an AI.",
   "Answer in English.",
   "Stay under 900 characters.",
@@ -244,7 +203,8 @@ const SYSTEM_PROMPT_EN = [
 const DECK_PROMPT_TH = [
   "คุณกำลังอ่านไพ่ทาโรต์ทั้งสำรับ (78 ใบ) ให้สมาชิกในเซิร์ฟเวอร์ Discord ในน้ำเสียงของนักอ่านที่ใคร่ครวญ",
   "นี่คือการอ่านภาพรวมของสำรับ ไม่ใช่การตีความทีละใบ: ห้ามเขียนย่อหน้าต่อหนึ่งใบ",
-  "ให้อ่านรูปแบบที่เกิดขึ้นแทน: สัดส่วนชุดไพ่ (ไม้เท้า ถ้วย ดาบ เหรียญ) ความถี่ของไพ่ชุดใหญ่ จำนวนไพ่กลับด้าน และไพ่ที่โดดเด่นหรือซ้ำเป็นคู่",
+  "ให้อ่านรูปแบบที่เกิดขึ้นแทน: สัดส่วนชุดไพ่ (Wands, Cups, Swords, Pentacles) ความถี่ของไพ่ชุดใหญ่ จำนวนไพ่กลับด้าน และไพ่ที่โดดเด่นหรือซ้ำเป็นคู่",
+  "เขียนชื่อไพ่เป็นภาษาอังกฤษเสมอตามที่ให้มา เช่น The Star, Six of Swords - ห้ามแปลชื่อไพ่เป็นไทย",
   "แล้วสรุปว่าสำรับนี้กำลังบอกอะไรเป็นภาพรวม จากนั้นตอบคำถามอย่างตรงไปตรงมาถ้ามีคำถาม",
   "เขียนให้เป็นรูปธรรม บอกแนวโน้มและทางเลือก ไม่ใช่ความแน่นอน ไม่สัญญาผลลัพธ์ ไม่ให้คำแนะนำทางการแพทย์ กฎหมาย หรือการเงิน",
   "ห้ามทักทาย ห้ามอธิบายว่าถูกสั่งให้ทำอะไร และห้ามบอกว่าคุณเป็น AI",
@@ -255,7 +215,8 @@ const DECK_PROMPT_TH = [
 const DECK_PROMPT_EN = [
   "You are reading the entire tarot deck (78 cards) for someone in a Discord server, in the voice of a thoughtful reader.",
   "This is a whole-deck overview, not a card-by-card interpretation: do not write one paragraph per card.",
-  "Read the pattern instead: the balance of suits, how often the major arcana appear, how many cards are reversed, and which cards stand out or repeat in pairs.",
+  "Read the pattern instead: the balance of suits (Wands, Cups, Swords, Pentacles), how often the major arcana appear, how many cards are reversed, and which cards stand out or repeat in pairs.",
+  "Always use the English card names exactly as given: The Star, Six of Swords.",
   "Then say what this deck is saying overall, and answer the question directly if one was asked.",
   "Be concrete and grounded. Describe tendencies and choices, never certainties; no promises and no medical, legal or financial advice.",
   "Never greet, never explain what you were asked to do, never mention that you are an AI.",
@@ -310,12 +271,11 @@ export function buildReadingPrompt(
 
   // A deck overview is fed the cards and their balance, not 78 meanings: the model is asked
   // to read the pattern, and a wall of definitions only invites it to summarise them.
+  // Suit labels stay in English so they match the card names the model is given.
   const suitLine = deck
-    ? language === "th"
-      ? "ชุดไพ่: ไม้เท้า " + stats.suits.Wands + " · ถ้วย " + stats.suits.Cups +
-        " · ดาบ " + stats.suits.Swords + " · เหรียญ " + stats.suits.Pentacles
-      : "Suits: Wands " + stats.suits.Wands + " · Cups " + stats.suits.Cups +
-        " · Swords " + stats.suits.Swords + " · Pentacles " + stats.suits.Pentacles
+    ? (language === "th" ? "ชุดไพ่: " : "Suits: ") +
+      "Wands " + stats.suits.Wands + " · Cups " + stats.suits.Cups +
+      " · Swords " + stats.suits.Swords + " · Pentacles " + stats.suits.Pentacles
     : "";
   const majorLine = deck
     ? language === "th"
@@ -371,9 +331,7 @@ export function interpretLocally(
   if (isDeckRead(cards.length)) {
     const stats = deckStats(cards);
     const reversedPercent = Math.round((stats.reversed / stats.total) * 100);
-    const suitNames = language === "th"
-      ? { Wands: "ไม้เท้า", Cups: "ถ้วย", Swords: "ดาบ", Pentacles: "เหรียญ" }
-      : { Wands: "Wands", Cups: "Cups", Swords: "Swords", Pentacles: "Pentacles" };
+    const suitNames = SUIT_LABELS;
     const dominant = Object.entries(stats.suits).sort((a, b) => b[1] - a[1])[0] ?? ["Wands", 0];
     const notable = cards.filter((drawn) => drawn.card.suit === null).slice(0, 6)
       .map((drawn) => cardName(drawn.card, language) + (drawn.reversed ? " ↺" : ""));
