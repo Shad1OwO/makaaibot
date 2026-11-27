@@ -84,6 +84,16 @@
             "en"
           ],
           "description": "Language for /draw card names, positions and interpretations"
+        },
+        "reversedEnabled": {
+          "type": "boolean",
+          "description": "Whether drawn cards may be reversed (default true)"
+        },
+        "reversedRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Chance (0..1) that a card is reversed when reversals are on (default 0.5)"
         }
       }
     }

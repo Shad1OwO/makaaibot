@@ -241,8 +241,61 @@ const SYSTEM_PROMPT_EN = [
   "Stay under 900 characters.",
 ].join(" ");
 
-export function readingSystemPrompt(language: TarotLanguage = "th"): string {
+const DECK_PROMPT_TH = [
+  "คุณกำลังอ่านไพ่ทาโรต์ทั้งสำรับ (78 ใบ) ให้สมาชิกในเซิร์ฟเวอร์ Discord ในน้ำเสียงของนักอ่านที่ใคร่ครวญ",
+  "นี่คือการอ่านภาพรวมของสำรับ ไม่ใช่การตีความทีละใบ: ห้ามเขียนย่อหน้าต่อหนึ่งใบ",
+  "ให้อ่านรูปแบบที่เกิดขึ้นแทน: สัดส่วนชุดไพ่ (ไม้เท้า ถ้วย ดาบ เหรียญ) ความถี่ของไพ่ชุดใหญ่ จำนวนไพ่กลับด้าน และไพ่ที่โดดเด่นหรือซ้ำเป็นคู่",
+  "แล้วสรุปว่าสำรับนี้กำลังบอกอะไรเป็นภาพรวม จากนั้นตอบคำถามอย่างตรงไปตรงมาถ้ามีคำถาม",
+  "เขียนให้เป็นรูปธรรม บอกแนวโน้มและทางเลือก ไม่ใช่ความแน่นอน ไม่สัญญาผลลัพธ์ ไม่ให้คำแนะนำทางการแพทย์ กฎหมาย หรือการเงิน",
+  "ห้ามทักทาย ห้ามอธิบายว่าถูกสั่งให้ทำอะไร และห้ามบอกว่าคุณเป็น AI",
+  "ตอบเป็นภาษาไทยเท่านั้น",
+  "เขียนไม่เกิน 1300 ตัวอักษร",
+].join(" ");
+
+const DECK_PROMPT_EN = [
+  "You are reading the entire tarot deck (78 cards) for someone in a Discord server, in the voice of a thoughtful reader.",
+  "This is a whole-deck overview, not a card-by-card interpretation: do not write one paragraph per card.",
+  "Read the pattern instead: the balance of suits, how often the major arcana appear, how many cards are reversed, and which cards stand out or repeat in pairs.",
+  "Then say what this deck is saying overall, and answer the question directly if one was asked.",
+  "Be concrete and grounded. Describe tendencies and choices, never certainties; no promises and no medical, legal or financial advice.",
+  "Never greet, never explain what you were asked to do, never mention that you are an AI.",
+  "Answer in English.",
+  "Stay under 1300 characters.",
+].join(" ");
+
+/** A read of more than ten cards is a deck overview, not a position-by-position spread. */
+export function isDeckRead(cardCount: number): boolean {
+  return cardCount > 10;
+}
+
+export function readingSystemPrompt(language: TarotLanguage = "th", cardCount?: number): string {
+  if (cardCount !== undefined && isDeckRead(cardCount)) {
+    return language === "th" ? DECK_PROMPT_TH : DECK_PROMPT_EN;
+  }
   return language === "th" ? SYSTEM_PROMPT_TH : SYSTEM_PROMPT_EN;
+}
+
+/** Deck statistics the overview is built from, shared by the prompt and the offline reader. */
+export interface DeckStats {
+  total: number;
+  reversed: number;
+  majors: number;
+  suits: Record<string, number>;
+}
+
+export function deckStats(cards: DrawnCard[]): DeckStats {
+  const suits: Record<string, number> = { Wands: 0, Cups: 0, Swords: 0, Pentacles: 0 };
+  const bump = (suit: string): void => {
+    suits[suit] = (suits[suit] ?? 0) + 1;
+  };
+  let majors = 0;
+  let reversed = 0;
+  for (const drawn of cards) {
+    if (drawn.reversed) reversed += 1;
+    if (drawn.card.suit) bump(drawn.card.suit);
+    else majors += 1;
+  }
+  return { total: cards.length, reversed, majors, suits };
 }
 
 /** The model input for one reading. Exported so the prompt can be tested without a provider. */
@@ -252,29 +305,55 @@ export function buildReadingPrompt(
   question: string,
   language: TarotLanguage = "th",
 ): { system: string; user: string } {
+  const deck = isDeckRead(cards.length);
+  const stats = deckStats(cards);
+
+  // A deck overview is fed the cards and their balance, not 78 meanings: the model is asked
+  // to read the pattern, and a wall of definitions only invites it to summarise them.
+  const suitLine = deck
+    ? language === "th"
+      ? "ชุดไพ่: ไม้เท้า " + stats.suits.Wands + " · ถ้วย " + stats.suits.Cups +
+        " · ดาบ " + stats.suits.Swords + " · เหรียญ " + stats.suits.Pentacles
+      : "Suits: Wands " + stats.suits.Wands + " · Cups " + stats.suits.Cups +
+        " · Swords " + stats.suits.Swords + " · Pentacles " + stats.suits.Pentacles
+    : "";
+  const majorLine = deck
+    ? language === "th"
+      ? "ไพ่ชุดใหญ่ " + stats.majors + " ใบ · กลับด้าน " + stats.reversed + " ใบ จาก " + stats.total
+      : "Major arcana " + stats.majors + " cards · " + stats.reversed + " reversed of " + stats.total
+    : "";
+
   const lines = cards.map((drawn, index) => {
+    if (deck) {
+      // No position names and no meanings for a deck read: just the card and its orientation.
+      return "- " + cardName(drawn.card, language) + " " + orientationLabel(drawn.reversed, language);
+    }
     const meaning = cardMeaning(drawn.card, drawn.reversed, language);
     return "- " + positionLabel(spread, index, language) + ": " +
       cardName(drawn.card, language) + " " + orientationLabel(drawn.reversed, language) +
       " - " + meaning.upright;
   });
 
+  // Lines are assembled explicitly rather than filtered: a deck read adds two statistics lines
+  // that a small spread must not have, and a blank line keeps the cards visually separate.
   const header = language === "th"
     ? [
         "ชุดไพ่: " + spreadLabel(spread, language),
+        ...(deck ? [suitLine, majorLine] : []),
         question ? "คำถาม: " + question : "ผู้ถามขอคำทำนายแบบภาพรวม ไม่ได้ระบุคำถาม",
         "",
-        "ไพ่ที่ได้:",
+        deck ? "ไพ่ทั้งสำรับ:" : "ไพ่ที่ได้:",
       ]
     : [
         "Spread: " + spreadLabel(spread, language) + ".",
+        ...(deck ? [suitLine, majorLine] : []),
         question ? "Their question: " + question : "They asked for a general reading.",
         "",
-        "Cards:",
+        deck ? "The whole deck:" : "Cards:",
       ];
 
   return {
-    system: readingSystemPrompt(language),
+    system: readingSystemPrompt(language, cards.length),
     user: header.join("\n") + "\n" + lines.join("\n"),
   };
 }
@@ -288,6 +367,40 @@ export function interpretLocally(
   question: string,
   language: TarotLanguage = "th",
 ): string {
+  // A deck overview is built from the balance of the deck, not 78 separate paragraphs.
+  if (isDeckRead(cards.length)) {
+    const stats = deckStats(cards);
+    const reversedPercent = Math.round((stats.reversed / stats.total) * 100);
+    const suitNames = language === "th"
+      ? { Wands: "ไม้เท้า", Cups: "ถ้วย", Swords: "ดาบ", Pentacles: "เหรียญ" }
+      : { Wands: "Wands", Cups: "Cups", Swords: "Swords", Pentacles: "Pentacles" };
+    const dominant = Object.entries(stats.suits).sort((a, b) => b[1] - a[1])[0] ?? ["Wands", 0];
+    const notable = cards.filter((drawn) => drawn.card.suit === null).slice(0, 6)
+      .map((drawn) => cardName(drawn.card, language) + (drawn.reversed ? " ↺" : ""));
+
+    const lines = language === "th"
+      ? [
+          "**ภาพรวมสำรับ**: " + stats.total + " ใบ · ชุดใหญ่ " + stats.majors + " ใบ · กลับด้าน " + stats.reversed + " ใบ (" + reversedPercent + "%)",
+          "**ชุดไพ่ที่เด่น**: " + suitNames[dominant[0] as keyof typeof suitNames] + " " + dominant[1] + " ใบ",
+          notable.length > 0 ? "**ไพ่ชุดใหญ่ที่ขึ้น**: " + notable.join(" · ") : "",
+        ]
+      : [
+          "**Deck overview**: " + stats.total + " cards · " + stats.majors + " major arcana · " + stats.reversed + " reversed (" + reversedPercent + "%)",
+          "**Dominant suit**: " + suitNames[dominant[0] as keyof typeof suitNames] + " (" + dominant[1] + " cards)",
+          notable.length > 0 ? "**Major arcana drawn**: " + notable.join(" · ") : "",
+        ];
+
+    const closing = language === "th"
+      ? question
+        ? "ภาพรวมของทั้งสำรับตอบคำถาม \"" + question.slice(0, 160) + "\" - ให้อ่านจากสัดส่วนที่เอียงไปทางใดทางหนึ่ง ไม่ใช่จากไพ่ใบใดใบหนึ่ง"
+        : "ภาพรวมของทั้งสำรับ: ดูว่าชุดไพ่และไพ่กลับด้านเอียงไปทางไหน นั่นคือน้ำหนักหลักของคำตอบ"
+      : question
+        ? "Deck theme: this spread answers \"" + question.slice(0, 160) + "\" through whichever balance is skewed, not through any single card."
+        : "Deck theme: follow the skewed suit and the reversal rate - that is where the weight of the answer sits.";
+
+    return [...lines.filter(Boolean), "", closing].join("\n");
+  }
+
   const lines = cards.map((drawn, index) => {
     const meaning = cardMeaning(drawn.card, drawn.reversed, language);
     return "**" + positionLabel(spread, index, language) + " - " +
@@ -313,19 +426,31 @@ export interface ReadingText {
   question: string;
   interpretation: string;
   interpretationCont: string;
+  /** Field name for the "how many cards, how many reversed" summary. */
+  cardsHeader: string;
   footerAi: string;
   footerLocal: string;
   footerLocalBecauseAiFailed: string;
   footerTimeout: string;
+  /**
+   * One line describing the draw. `rate` is null when reversals were switched off, which is
+   * a deliberate mode rather than a 0% chance - the reply must not conflate the two.
+   */
+  cardCount: (cards: number, reversed: number, rate: number | null) => string;
 }
 
 export function readingText(language: TarotLanguage = "th"): ReadingText {
+  const percent = (rate: number): number => Math.round(rate * 100);
   return language === "th"
     ? {
         title: "ดูไพ่ทาโรต์ - ",
         question: "คำถาม",
         interpretation: "คำทำนาย",
         interpretationCont: "คำทำนาย (ต่อ)",
+        cardsHeader: "รายละเอียดการเปิดไพ่",
+        cardCount: (cards, reversed, rate) =>
+          cards + " ใบ · กลับด้าน " + reversed + " ใบ · " +
+          (rate === null ? "ปิดการกลับด้าน" : "โอกาสกลับด้าน " + percent(rate) + "%"),
         footerAi: "ไพ่จาก CrabLouge - ตีความโดย ",
         footerLocal: "ไพ่จาก CrabLouge - ความหมายไพ่พื้นฐาน (ยังไม่ได้ตั้งค่า AI)",
         footerLocalBecauseAiFailed: "ไพ่จาก CrabLouge - ความหมายไพ่พื้นฐาน (AI ใช้งานไม่ได้)",
@@ -336,6 +461,10 @@ export function readingText(language: TarotLanguage = "th"): ReadingText {
         question: "Question",
         interpretation: "Interpretation",
         interpretationCont: "Interpretation (cont.)",
+        cardsHeader: "Draw details",
+        cardCount: (cards, reversed, rate) =>
+          cards + (cards === 1 ? " card" : " cards") + " · " + reversed + " reversed · " +
+          (rate === null ? "reversals off" : percent(rate) + "% reversal chance"),
         footerAi: "crabLouge tarot - interpreted by ",
         footerLocal: "crabLouge tarot - built-in meanings (no AI configured)",
         footerLocalBecauseAiFailed: "crabLouge tarot - built-in meanings (AI failed)",
@@ -343,8 +472,22 @@ export function readingText(language: TarotLanguage = "th"): ReadingText {
       };
 }
 
-/** Guard against a model that ignores the language instruction. */
+/**
+ * Guard against a model that ignores the language instruction.
+ *
+ * The Thai check is deliberately stricter than "contains Thai script": models sometimes emit
+ * stray Chinese/Japanese characters mid-sentence (\"或缺\", \"ページ\"), which passes a
+ * mere presence check while producing text a Thai reader would find broken.
+ */
 export function looksLikeLanguage(text: string, language: TarotLanguage): boolean {
-  if (language === "en") return /[A-Za-z]/.test(text);
-  return /[\u0E00-\u0E7F]/.test(text);
+  if (language === "en") {
+    // An English answer must not be mostly Thai or CJK.
+    const latin = (text.match(/[A-Za-z]/g) ?? []).length;
+    const foreign = (text.match(/[\u0E00-\u0E7F\u4E00-\u9FFF\u3040-\u30FF]/g) ?? []).length;
+    return latin > foreign;
+  }
+  const thai = (text.match(/[\u0E00-\u0E7F]/g) ?? []).length;
+  const cjk = (text.match(/[\u4E00-\u9FFF\u3040-\u30FF]/g) ?? []).length;
+  // Some stray punctuation-level CJK is tolerable; a phrase-worth is not.
+  return thai > 0 && cjk <= 2;
 }

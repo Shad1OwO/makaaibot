@@ -204,6 +204,11 @@ export interface BotStatus {
     provider: "openai" | "gemini";
     model: string | null;
     language: "th" | "en";
+    /** Whether cards may come back reversed, and how often. */
+    reversedEnabled: boolean;
+    reversedRate: number;
+    /** Whether OURTAROT_API_KEY is set. */
+    configured: boolean;
   };
 }
 

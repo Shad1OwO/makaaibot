@@ -16,7 +16,7 @@ import {
   Partials,
   PermissionFlagsBits,
 } from 'discord.js';
-import { config } from './config.js';
+import { config, tarotSettings } from './config.js';
 import { bumpActivity } from './db/index.js';
 import { activeTimeoutCase, createCase, enabledAutomations, getSettings, markAutomationTriggered, writeAudit } from './db/repos.js';
 import { demoChannels, demoGuildMeta, demoMember, demoMembers, demoRoles } from './demo/fixtures.js';
@@ -545,17 +545,25 @@ async function handleDraw(interaction: ChatInputCommandInteraction): Promise<voi
   const spread = spreadByKey(spreadKey) ?? SPREADS[1]!;
   const question = interaction.options.getString('question')?.trim() ?? '';
   const isPrivate = interaction.options.getBoolean('private') ?? false;
+  const settings = tarotSettings();
 
-  // Thai by default (OU TAROT_LANGUAGE / settings.tarot.language switch it).
+  // Thai by default (OURTAROT_LANGUAGE / settings.tarot.language switch it).
   const language = readingLanguage();
+
+  // Reversals: the option wins when given, otherwise the configured default applies.
+  // The rate is a percentage in Discord (0-100) and a fraction on the API (0..1).
+  const reversedEnabled = interaction.options.getBoolean('reversed') ?? settings.reversedEnabled;
+  const ratePercent = interaction.options.getInteger('rate');
+  const reversedRate = ratePercent === null ? settings.reversedRate : ratePercent / 100;
 
   await interaction.deferReply({ flags: isPrivate ? MessageFlags.Ephemeral : undefined });
 
   try {
-    const cards = await drawCards(spread.count);
+    const cards = await drawCards({ count: spread.count, reversedEnabled, reversedRate });
     const copy = readingText(language);
 
-    // The cards are shown whatever the model does: an interpretation is commentary, not the reading.
+    // A whole-deck read is a full description, not a 78-point interpretation: the model gets
+    // the cards and is asked for the shape of the deck instead of a paragraph per card.
     const interpretation = await Promise.race([
       interpretReading(spread, cards, question, language),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), drawTimeoutMs())),
@@ -568,6 +576,14 @@ async function handleDraw(interaction: ChatInputCommandInteraction): Promise<voi
 
     if (question) embed.addFields({ name: copy.question, value: question.slice(0, 200) });
     if (interpretation?.text) embed.addFields(interpretationFields(interpretation.text, copy));
+
+    // The orientation mix is part of the reading, and reversals are opt-in on the API,
+    // so the reply always states which mode produced these cards.
+    const reversedCount = cards.filter((card) => card.reversed).length;
+    embed.addFields({
+      name: copy.cardsHeader,
+      value: copy.cardCount(cards.length, reversedCount, reversedEnabled ? reversedRate : null),
+    });
 
     // Never present a fallback reading as an AI one.
     if (!interpretation) {
@@ -585,19 +601,25 @@ async function handleDraw(interaction: ChatInputCommandInteraction): Promise<voi
     await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
     console.log(
       '[bot] /draw ' + interaction.user.username + ' -> ' + readingSignature(cards) +
-        ' (' + (interpretation ? interpretation.engine : 'timeout') + ', ' + language + ')',
+        ' (' + (interpretation ? interpretation.engine : 'timeout') + ', ' + language +
+        ', reversed ' + reversedCount + '/' + cards.length +
+        ', rate ' + (reversedEnabled ? reversedRate : 'off') + ')',
     );
   } catch (error) {
     const message = language === 'th'
       ? error instanceof TarotError
         ? error.code === 'not_configured'
           ? 'คำสั่งดูไพ่ยังไม่ได้ตั้งค่า (ไม่พบ OURTAROT_API_KEY)'
-          : 'ตอนนี้เปิดไพ่ไม่ได้: ' + error.message
+          : error.code === 'rate_limited'
+            ? 'ไพ่ถูกเรียกบ่อยเกินไป รออีกสักครู่แล้วลองใหม่'
+            : 'ตอนนี้เปิดไพ่ไม่ได้: ' + error.message
         : 'ตอนนี้เปิดไพ่ไม่ได้'
       : error instanceof TarotError
         ? error.code === 'not_configured'
           ? 'Tarot drawing is not configured on this bot (OURTAROT_API_KEY missing).'
-          : 'The cards are unavailable right now: ' + error.message
+          : error.code === 'rate_limited'
+            ? 'The cards are being asked for too often - try again in a minute.'
+            : 'The cards are unavailable right now: ' + error.message
         : 'The cards are unavailable right now.';
     console.error('[bot] /draw failed:', error instanceof Error ? error.message : error);
     await interaction.editReply(message).catch(() => undefined);

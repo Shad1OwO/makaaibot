@@ -75,17 +75,30 @@ export function cardAt(index: number): TarotCard {
 
 /* -------------------------------------------------------------------- api */
 
+/**
+ * One OurTarot reply. Every action answers with a different field, and validation of what
+ * came back happens per action - a truncated deck must never reach a reading.
+ */
 interface DrawResponse {
   order?: number[];
   cutIndex?: number;
   reversed?: boolean[];
-  error?: string;
+  error?: string | { code?: string; message?: string };
 }
 
 export interface DrawnCard {
   position: number;
   card: TarotCard;
   reversed: boolean;
+}
+
+/** How a draw is performed: count, and whether the API may flip cards. */
+export interface DrawOptions {
+  count: number;
+  /** Reversals are opt-in on the API; without `enabled` every card is upright. */
+  reversedEnabled: boolean;
+  /** Chance (0..1) that a card comes back reversed. Only meaningful when enabled. */
+  reversedRate: number;
 }
 
 export class TarotError extends Error {
@@ -96,6 +109,14 @@ export class TarotError extends Error {
   }
 }
 
+/**
+ * One API call.
+ *
+ * The service takes a full endpoint URL and authenticates with `Authorization: api-key <key>`;
+ * sending the legacy `OURTAROT_API_KEY` header alongside it makes the request fail, so only
+ * the one header is set. Errors arrive as either a string (`{"error":"..."}`) or an object
+ * (`{"error":{"code":"..."}}`), and both are surfaced here.
+ */
 async function callApi(body: Record<string, unknown>): Promise<DrawResponse> {
   const settings = tarotSettings();
   if (!settings.enabled) {
@@ -104,33 +125,44 @@ async function callApi(body: Record<string, unknown>): Promise<DrawResponse> {
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
+  let remaining: string | null = null;
   try {
-    const response = await fetch(settings.baseUrl + "/api/draw", {
+    const response = await fetch(settings.apiUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        OURTAROT_API_KEY: settings.apiKey,
+        Authorization: "api-key " + settings.apiKey,
       },
       body: JSON.stringify(body),
       signal: controller.signal,
     });
+    remaining = response.headers.get("x-ratelimit-remaining");
+
     const raw = await response.text();
-    let payload: DrawResponse | Record<string, unknown> | null = null;
+    let payload: DrawResponse | null = null;
     try {
       payload = raw ? (JSON.parse(raw) as DrawResponse) : null;
     } catch {
       throw new TarotError("bad_response", "Tarot service returned non-JSON: " + raw.slice(0, 80));
     }
+
     if (!response.ok) {
-      const errorObj = (payload as { error?: string | { message?: string; code?: string } }).error;
+      const errorObj = payload?.error;
       const message =
-        typeof errorObj === "string"
-          ? errorObj
-          : errorObj?.message ?? "HTTP " + response.status;
-      const code = (typeof errorObj === "object" && errorObj?.code) || "provider_error";
+        typeof errorObj === "string" ? errorObj : errorObj?.message ?? "HTTP " + response.status;
+      const code =
+        (typeof errorObj === "object" && errorObj?.code) ||
+        (response.status === 429 ? "rate_limited" : "provider_error");
+      if (response.status === 429) {
+        throw new TarotError(
+          "rate_limited",
+          "The tarot service is busy (" + (remaining ? remaining + " calls left" : "rate limit reached") + "). Try again in a minute.",
+        );
+      }
       throw new TarotError(code, message);
     }
-    return (payload ?? {}) as DrawResponse;
+    if (!payload) throw new TarotError("bad_response", "Tarot service returned an empty body");
+    return payload;
   } catch (error) {
     if (error instanceof TarotError) throw error;
     const message = error instanceof Error ? error.message : "request failed";
@@ -140,29 +172,65 @@ async function callApi(body: Record<string, unknown>): Promise<DrawResponse> {
   }
 }
 
-/** Full draw: shuffle 78 cards, cut the deck, then orient each drawn card. */
-export async function drawCards(count: number): Promise<DrawnCard[]> {
+/** A deck order must list every card index exactly once, or the draw is meaningless. */
+function isCompleteOrder(order: unknown): order is number[] {
+  if (!Array.isArray(order) || order.length !== DECK_SIZE) return false;
+  const seen = new Set<number>();
+  for (const value of order) {
+    if (!Number.isInteger(value) || value < 0 || value >= DECK_SIZE) return false;
+    seen.add(value);
+  }
+  return seen.size === DECK_SIZE;
+}
+
+/**
+ * Draw cards: shuffle the deck, cut it, then ask the service which cards are reversed.
+ *
+ * All three calls are required - the API has no single "draw N cards" action, and the cut
+ * returns the order that the top cards are taken from.
+ */
+export async function drawCards(options: number | DrawOptions): Promise<DrawnCard[]> {
+  const settings = tarotSettings();
+  const resolved: DrawOptions =
+    typeof options === "number"
+      ? { count: options, reversedEnabled: settings.reversedEnabled, reversedRate: settings.reversedRate }
+      : options;
+  const { count, reversedEnabled, reversedRate } = resolved;
+
   if (!Number.isInteger(count) || count < 1 || count > DECK_SIZE) {
     throw new TarotError("bad_count", "Pick between 1 and " + DECK_SIZE + " cards.");
   }
 
   const shuffled = await callApi({ action: "shuffle", size: DECK_SIZE, rounds: 3 });
-  if (!shuffled.order || shuffled.order.length !== DECK_SIZE) {
+  if (!isCompleteOrder(shuffled.order)) {
     throw new TarotError("bad_shuffle", "Tarot service returned an incomplete deck");
   }
 
   const cut = await callApi({ action: "cut", order: shuffled.order });
-  const order = cut.order ?? shuffled.order;
+  if (!isCompleteOrder(cut.order)) {
+    throw new TarotError("bad_cut", "Tarot service returned an invalid cut");
+  }
 
-  const orientation = await callApi({ action: "orient", count });
+  // Reversals are opt-in: ask for them with a rate, otherwise let every card stay upright.
+  const orientation = await callApi(
+    reversedEnabled
+      ? { action: "orient", count, enabled: true, rate: Math.min(1, Math.max(0, reversedRate)) }
+      : { action: "orient", count },
+  );
   const reversed = orientation.reversed ?? [];
+  if (!Array.isArray(reversed) || reversed.length !== count) {
+    throw new TarotError("bad_orient", "Tarot service returned " + reversed.length + " orientations for " + count + " cards");
+  }
 
-  return order.slice(0, count).map((deckIndex, position) => ({
+  return cut.order.slice(0, count).map((deckIndex, position) => ({
     position: position + 1,
     card: cardAt(deckIndex),
     reversed: Boolean(reversed[position]),
   }));
 }
+
+/** How many API calls one draw costs (shuffle, cut, orient); the service allows 60 per window. */
+export const DRAWS_PER_CALL_LIMIT = 3;
 
 /* ---------------------------------------------------------------- spreads */
 
@@ -218,6 +286,17 @@ export const SPREADS: Spread[] = [
       th: { label: "เกือกม้า", positions: ["อดีต", "ปัจจุบัน", "สิ่งที่ซ่อนอยู่", "อุปสรรค", "ปัจจัยภายนอก", "คำแนะนำ", "ผลลัพธ์"] },
     },
   },
+  {
+    // The whole deck, one position per card: a full read rather than a spread.
+    key: "deck",
+    label: "Full deck",
+    count: DECK_SIZE,
+    positions: Array.from({ length: DECK_SIZE }, (_, index) => "Card " + (index + 1)),
+    text: {
+      en: { label: "Full deck (78 cards)", positions: Array.from({ length: DECK_SIZE }, (_, index) => "Card " + (index + 1)) },
+      th: { label: "ทั้งสำรับ (78 ใบ)", positions: Array.from({ length: DECK_SIZE }, (_, index) => "ใบที่ " + (index + 1)) },
+    },
+  },
 ];
 
 export function spreadByKey(key: string): Spread | undefined {
@@ -236,11 +315,37 @@ export function formatCard(drawn: DrawnCard, position?: string, language: TarotL
   return label + cardName(drawn.card, language) + " " + orientationLabel(drawn.reversed, language);
 }
 
-/** Plain-text rendering used by the slash command and the panel preview. */
+/**
+ * Plain-text rendering used by the slash command and the panel preview.
+ *
+ * Small spreads name every position. A full-deck read would overflow the embed, so it is
+ * compacted into one line per suit/major group instead of 78 labelled paragraphs.
+ */
 export function renderReading(spread: Spread, cards: DrawnCard[], language: TarotLanguage = "th"): string {
-  return cards
-    .map((drawn, index) => formatCard(drawn, positionLabel(spread, index, language), language))
-    .join("\n");
+  if (cards.length <= 10) {
+    return cards
+      .map((drawn, index) => formatCard(drawn, positionLabel(spread, index, language), language))
+      .join("\n");
+  }
+  return compactDeckReading(cards, language);
+}
+
+/** Compact list for a whole-deck read: card names only, wrapped at Discord's field limit. */
+export function compactDeckReading(cards: DrawnCard[], language: TarotLanguage = "th"): string {
+  const entries = cards.map((drawn) => cardName(drawn.card, language) + (drawn.reversed ? " ↺" : ""));
+  const lines: string[] = [];
+  let current = "";
+  for (const entry of entries) {
+    const next = current ? current + " · " + entry : entry;
+    if (next.length > 900) {
+      lines.push(current);
+      current = entry;
+    } else {
+      current = next;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.join("\n");
 }
 
 /** Deterministic short id for the reading, handy for logs and the panel. */
@@ -297,8 +402,9 @@ export async function interpretReading(
       maxTokens: config.summary.maxTokens,
       temperature: 0.7,
       // Room scales with the number of positions: a 7-card horseshoe cannot be described in
-      // the space a single card needs, and a hard cut mid-sentence reads as a bug.
-      maxChars: readingCharBudget(spread.count),
+      // the space a single card needs, and a hard cut mid-sentence reads as a bug. A deck read
+      // is an overview with a fixed budget, so it must not scale up to 78 positions.
+      maxChars: readingCharBudget(cards.length),
     },
     "draw",
   );
@@ -341,24 +447,36 @@ export function tarotInfo(): {
   provider: "openai" | "gemini";
   model: string | null;
   language: TarotLanguage;
+  /** Whether cards may come back reversed, and how often. */
+  reversedEnabled: boolean;
+  reversedRate: number;
+  /** Whether the endpoint the API expects has been configured with a key. */
+  configured: boolean;
 } {
   const settings = config.summary;
+  const tarot = tarotSettings();
   return {
     interpretation: settings.aiEnabled ? "ai" : "local",
     provider: settings.provider,
     model: settings.aiEnabled ? settings.model : null,
     language: readingLanguage(),
+    reversedEnabled: tarot.reversedEnabled,
+    reversedRate: tarot.reversedRate,
+    configured: tarot.enabled,
   };
 }
 
-/** How much interpretation text a spread of this size may produce. */
+/** How much interpretation text this draw may produce. */
 export function readingCharBudget(cardCount: number): number {
+  const english = tarotSettings().language === "en";
+  // A deck overview is three short paragraphs about pattern, not a paragraph per card.
+  if (cardCount > 10) return english ? 1400 : 1300;
   // Thai characters carry more meaning per sign than Latin ones, but a one-card reading still
   // needs room for a full paragraph - a tight floor cut the answer off mid-word.
-  const base = tarotSettings().language === "en" ? 500 : 600;
-  const perCard = tarotSettings().language === "en" ? 300 : 260;
-  const floor = tarotSettings().language === "en" ? 700 : 900;
-  const ceiling = tarotSettings().language === "en" ? 2600 : 2200;
+  const base = english ? 500 : 600;
+  const perCard = english ? 300 : 260;
+  const floor = english ? 700 : 900;
+  const ceiling = english ? 2600 : 2200;
   return Math.min(ceiling, Math.max(floor, base + cardCount * perCard));
 }
 

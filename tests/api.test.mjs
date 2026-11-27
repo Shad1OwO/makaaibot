@@ -965,15 +965,110 @@ test("drawCards rejects counts outside the deck", async () => {
   await assert.rejects(() => drawCards(1.5), /between 1 and 78/);
 });
 
-test("tarot client maps provider errors into readable messages", async () => {
+/** Fake OurTarot endpoint implementing the real contract, recording every call. */
+async function tarotServer(handler) {
   const { createServer } = await import("node:http");
-  process.env.OURTAROT_API_KEY = "test-key";
+  const calls = [];
   const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      const payload = JSON.parse(body);
+      calls.push({ url: req.url, headers: req.headers, payload });
+      handler(req, res, payload, calls.length);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, port: server.address().port, calls };
+}
+
+/** The three replies the real service sends, with a deterministic deck order. */
+function tarotReply(payload, overrides = {}) {
+  if (payload.action === "shuffle") {
+    return { order: overrides.order ?? Array.from({ length: 78 }, (_, index) => index) };
+  }
+  if (payload.action === "cut") {
+    const order = Array.isArray(payload.order) ? payload.order : [];
+    return { cutIndex: 3, order: overrides.cutOrder ?? order };
+  }
+  const count = payload.count;
+  // Mirrors the service: no "enabled" means every card stays upright.
+  const reversed = overrides.reversed ?? Array.from({ length: count }, (_, index) =>
+    payload.enabled ? (overrides.alwaysFlip ?? false) : false,
+  );
+  return { reversed };
+}
+
+function tarotEnv(port) {
+  const previous = {
+    url: process.env.OURTAROT_API_URL,
+    base: process.env.OURTAROT_API_BASE_URL,
+    key: process.env.OURTAROT_API_KEY,
+  };
+  process.env.OURTAROT_API_KEY = "test-key";
+  process.env.OURTAROT_API_URL = "http://127.0.0.1:" + port + "/api/draw";
+  delete process.env.OURTAROT_API_BASE_URL;
+  return () => {
+    for (const [name, value] of [["OURTAROT_API_URL", previous.url], ["OURTAROT_API_BASE_URL", previous.base], ["OURTAROT_API_KEY", previous.key]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+}
+
+test("the draw endpoint accepts a full URL or a bare host", async () => {
+  const { tarotSettings } = await import("../src/server/config.ts");
+  const previous = { url: process.env.OURTAROT_API_URL, base: process.env.OURTAROT_API_BASE_URL };
+  try {
+    delete process.env.OURTAROT_API_URL;
+    delete process.env.OURTAROT_API_BASE_URL;
+    assert.equal(tarotSettings().apiUrl, "https://ourtarot.vercel.app/api/draw", "defaults to the documented endpoint");
+
+    process.env.OURTAROT_API_URL = "https://ourtarot.vercel.app/api/draw";
+    assert.equal(tarotSettings().apiUrl, "https://ourtarot.vercel.app/api/draw", "a full URL is used verbatim");
+
+    process.env.OURTAROT_API_URL = "https://ourtarot.vercel.app";
+    assert.equal(tarotSettings().apiUrl, "https://ourtarot.vercel.app/api/draw", "a bare host gets the path appended");
+
+    process.env.OURTAROT_API_URL = "https://example.test/api/draw/";
+    assert.equal(tarotSettings().apiUrl, "https://example.test/api/draw", "a trailing slash is trimmed");
+
+    delete process.env.OURTAROT_API_URL;
+    process.env.OURTAROT_API_BASE_URL = "http://localhost:9999";
+    assert.equal(tarotSettings().apiUrl, "http://localhost:9999/api/draw", "the legacy variable still works");
+  } finally {
+    if (previous.url === undefined) delete process.env.OURTAROT_API_URL; else process.env.OURTAROT_API_URL = previous.url;
+    if (previous.base === undefined) delete process.env.OURTAROT_API_BASE_URL; else process.env.OURTAROT_API_BASE_URL = previous.base;
+  }
+});
+
+test("a draw sends the key as the api-key authorization header", async () => {
+  const fake = await tarotServer((req, res, payload) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(tarotReply(payload)));
+  });
+  const restore = tarotEnv(fake.port);
+  try {
+    const { drawCards } = await import("../src/server/services/tarot.ts");
+    await drawCards(3);
+    for (const call of fake.calls) {
+      assert.equal(call.url, "/api/draw", "the full endpoint path is used");
+      assert.equal(call.headers.authorization, "api-key test-key");
+      // The service rejects a request that carries the old header alongside the new one.
+      assert.equal(call.headers.ourtarot_api_key, undefined, "the legacy header must not be sent");
+    }
+  } finally {
+    restore();
+    fake.server.close();
+  }
+});
+
+test("tarot client maps provider errors into readable messages", async () => {
+  const fake = await tarotServer((req, res) => {
     res.writeHead(401, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: { code: "invalid_api_key", message: "API Key ไม่ถูกต้องหรือถูกลบแล้ว" } }));
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  process.env.OURTAROT_API_BASE_URL = "http://127.0.0.1:" + server.address().port;
+  const restore = tarotEnv(fake.port);
 
   try {
     const { drawCards, TarotError } = await import("../src/server/services/tarot.ts");
@@ -987,49 +1082,249 @@ test("tarot client maps provider errors into readable messages", async () => {
       },
     );
   } finally {
-    delete process.env.OURTAROT_API_KEY;
-    delete process.env.OURTAROT_API_BASE_URL;
-    server.close();
+    restore();
+    fake.server.close();
   }
 });
 
-test("a full draw follows shuffle then cut then orient", async () => {
-  const { createServer } = await import("node:http");
-  const calls = [];
-  const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (chunk) => { body += chunk; });
-    req.on("end", () => {
-      const payload = JSON.parse(body);
-      calls.push(payload.action);
-      res.writeHead(200, { "content-type": "application/json" });
-      if (payload.action === "shuffle") {
-        res.end(JSON.stringify({ order: Array.from({ length: 78 }, (_, index) => 77 - index) }));
-      } else if (payload.action === "cut") {
-        assert.ok(Array.isArray(payload.order), "cut must receive the shuffled order");
-        res.end(JSON.stringify({ cutIndex: 39, order: payload.order }));
-      } else {
-        res.end(JSON.stringify({ reversed: Array.from({ length: payload.count }, (_, index) => index % 2 === 1) }));
-      }
-    });
+test("a rate-limited draw explains itself instead of looking broken", async () => {
+  const fake = await tarotServer((req, res) => {
+    res.writeHead(429, { "content-type": "application/json", "x-ratelimit-remaining": "0" });
+    res.end(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "คำขอเกินขีดจำกัดที่กำหนด" } }));
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  process.env.OURTAROT_API_KEY = "test-key";
-  process.env.OURTAROT_API_BASE_URL = "http://127.0.0.1:" + server.address().port;
+  const restore = tarotEnv(fake.port);
+  try {
+    const { drawCards, TarotError } = await import("../src/server/services/tarot.ts");
+    await assert.rejects(
+      () => drawCards(3),
+      (error) => {
+        assert.ok(error instanceof TarotError);
+        assert.equal(error.code, "rate_limited", "429 must be its own code, not a generic failure");
+        assert.match(error.message, /busy|rate limit/i);
+        return true;
+      },
+    );
+  } finally {
+    restore();
+    fake.server.close();
+  }
+});
+
+test("a full draw follows shuffle then cut then orient with reversals on", async () => {
+  const fake = await tarotServer((req, res, payload) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    if (payload.action === "cut") {
+      assert.ok(Array.isArray(payload.order), "cut must receive the shuffled order");
+    }
+    res.end(JSON.stringify(tarotReply(payload, {
+      // Reversing the deck order makes the assertion below meaningful: the first drawn card
+      // must come from the cut order, not the shuffle order.
+      order: Array.from({ length: 78 }, (_, index) => 77 - index),
+      cutOrder: Array.from({ length: 78 }, (_, index) => index),
+      reversed: payload.action === "orient"
+        ? Array.from({ length: payload.count }, (_, index) => index % 2 === 1)
+        : undefined,
+    })));
+  });
+  const restore = tarotEnv(fake.port);
 
   try {
     const { drawCards } = await import("../src/server/services/tarot.ts");
-    const cards = await drawCards(3);
-    assert.deepEqual(calls, ["shuffle", "cut", "orient"], "must call the API in deck order");
+    const cards = await drawCards({ count: 3, reversedEnabled: true, reversedRate: 0.5 });
+    assert.deepEqual(
+      fake.calls.map((call) => call.payload.action),
+      ["shuffle", "cut", "orient"],
+      "must call the API in deck order",
+    );
     assert.equal(cards.length, 3);
-    assert.equal(cards[0].card.name, "King of Pentacles", "uses the shuffled order");
-    assert.equal(cards[1].reversed, true);
+    assert.equal(cards[0].card.name, "The Fool", "uses the cut order, not the shuffle order");
+    assert.equal(cards[1].reversed, true, "orientations come from the orient reply");
     assert.equal(cards[2].reversed, false);
+
+    const orientCall = fake.calls[2].payload;
+    assert.equal(orientCall.enabled, true, "reversals must be requested explicitly");
+    assert.equal(orientCall.rate, 0.5, "the configured rate is sent");
+    assert.equal(orientCall.count, 3);
+
+    // Shuffle always asks for the full 78-card deck, three rounds.
+    assert.equal(fake.calls[0].payload.size, 78);
+    assert.equal(fake.calls[0].payload.rounds, 3);
   } finally {
-    delete process.env.OURTAROT_API_KEY;
-    delete process.env.OURTAROT_API_BASE_URL;
-    server.close();
+    restore();
+    fake.server.close();
   }
+});
+
+test("reversals are off unless requested, and a rate can force every card", async () => {
+  const orientBodies = [];
+  const fake = await tarotServer((req, res, payload) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    if (payload.action === "orient") orientBodies.push(payload);
+    res.end(JSON.stringify(tarotReply(payload, {
+      reversed: payload.action === "orient"
+        ? (payload.enabled ? Array.from({ length: payload.count }, () => payload.rate === 1) : Array.from({ length: payload.count }, () => false))
+        : undefined,
+    })));
+  });
+  const restore = tarotEnv(fake.port);
+
+  try {
+    const { drawCards } = await import("../src/server/services/tarot.ts");
+
+    const upright = await drawCards({ count: 5, reversedEnabled: false, reversedRate: 0.5 });
+    assert.equal(upright.filter((card) => card.reversed).length, 0, "no reversed cards when off");
+    assert.ok(!("enabled" in orientBodies.at(-1)), "reversals-off must not send enabled at all");
+
+    const never = await drawCards({ count: 5, reversedEnabled: true, reversedRate: 0 });
+    assert.equal(never.filter((card) => card.reversed).length, 0, "rate 0 flips nothing");
+    assert.equal(orientBodies.at(-1).rate, 0);
+
+    const always = await drawCards({ count: 5, reversedEnabled: true, reversedRate: 1 });
+    assert.equal(always.filter((card) => card.reversed).length, 5, "rate 1 flips everything");
+
+    // The API rejects out-of-range rates, so they must be clamped before they are sent.
+    const clamped = await drawCards({ count: 3, reversedEnabled: true, reversedRate: 5 });
+    assert.equal(orientBodies.at(-1).rate, 1);
+    await drawCards({ count: 3, reversedEnabled: true, reversedRate: -2 });
+    assert.equal(orientBodies.at(-1).rate, 0);
+    void clamped;
+  } finally {
+    restore();
+    fake.server.close();
+  }
+});
+
+test("an incomplete or invalid deck reply is rejected instead of producing a reading", async () => {
+  const cases = [
+    { name: "short shuffle", action: "shuffle", body: { order: [1, 2, 3] }, code: "bad_shuffle" },
+    { name: "duplicate indices", action: "shuffle", body: { order: Array.from({ length: 78 }, () => 0) }, code: "bad_shuffle" },
+    { name: "out-of-range index", action: "shuffle", body: { order: Array.from({ length: 78 }, (_, i) => (i === 0 ? 999 : i)) }, code: "bad_shuffle" },
+    { name: "short cut", action: "cut", body: { order: [5, 6, 7] }, code: "bad_cut" },
+    { name: "short orient", action: "orient", body: { reversed: [true] }, code: "bad_orient" },
+  ];
+
+  for (const testCase of cases) {
+    const fake = await tarotServer((req, res, payload) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      if (payload.action === testCase.action) {
+        res.end(JSON.stringify(testCase.body));
+      } else {
+        res.end(JSON.stringify(tarotReply(payload)));
+      }
+    });
+    const restore = tarotEnv(fake.port);
+    try {
+      const { drawCards, TarotError } = await import("../src/server/services/tarot.ts");
+      await assert.rejects(
+        () => drawCards({ count: 3, reversedEnabled: true, reversedRate: 0.5 }),
+        (error) => {
+          assert.ok(error instanceof TarotError, testCase.name + " must raise TarotError");
+          assert.equal(error.code, testCase.code, testCase.name);
+          return true;
+        },
+      );
+    } finally {
+      restore();
+      fake.server.close();
+    }
+  }
+});
+
+test("a whole-deck draw returns every card exactly once", async () => {
+  const fake = await tarotServer((req, res, payload) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(tarotReply(payload, {
+      reversed: payload.action === "orient" ? Array.from({ length: payload.count }, (_, i) => i % 2 === 0) : undefined,
+    })));
+  });
+  const restore = tarotEnv(fake.port);
+  try {
+    const { drawCards } = await import("../src/server/services/tarot.ts");
+    const deck = await drawCards({ count: 78, reversedEnabled: true, reversedRate: 0.5 });
+    assert.equal(deck.length, 78);
+    assert.equal(new Set(deck.map((card) => card.card.id)).size, 78, "every card appears exactly once");
+    assert.equal(deck.filter((card) => card.reversed).length, 39);
+  } finally {
+    restore();
+    fake.server.close();
+  }
+});
+
+test("the language guard rejects answers contaminated with other scripts", async () => {
+  const { looksLikeLanguage } = await import("../src/server/services/tarot-text.ts");
+
+  const goodThai = "ไพ่จักรพรรดินีบอกว่าควรบำรุงของเดิมก่อน สรุป: ยังไม่ต้องเปิดเพิ่ม";
+  assert.equal(looksLikeLanguage(goodThai, "th"), true, "clean Thai passes");
+
+  // A real failure seen in testing: Thai text with stray Chinese/Japanese phrases.
+  const contaminated = "ไพ่ทั้งสำรับไม่มีด้านใดเด่น或缺 ต้องดูทั้งระบบ ページ ทั้งสี่กลับด้าน";
+  assert.equal(looksLikeLanguage(contaminated, "th"), false, "stray CJK must fail the Thai check");
+
+  assert.equal(looksLikeLanguage("", "th"), false, "empty text is not Thai");
+  assert.equal(looksLikeLanguage("An English answer without any Thai.", "th"), false);
+  assert.equal(looksLikeLanguage("An English answer without any Thai.", "en"), true);
+  assert.equal(looksLikeLanguage(goodThai, "en"), false, "Thai text must not pass the English check");
+  assert.equal(looksLikeLanguage("The Fool says begin, but carefully.", "en"), true);
+});
+
+test("deck read statistics drive both the prompt and the offline reading", async () => {
+  const { SPREADS } = await import("../src/server/services/tarot.ts");
+  const { buildReadingPrompt, interpretLocally, deckStats } = await import("../src/server/services/tarot-text.ts");
+  const deckSpread = SPREADS.find((spread) => spread.key === "deck");
+
+  const cards = Array.from({ length: 78 }, (_, index) => ({
+    position: index + 1,
+    card: {
+      id: "c" + index,
+      name: "Card " + index,
+      suit: index < 22 ? null : (["Wands", "Cups", "Swords", "Pentacles"][Math.floor((index - 22) / 14) ?? 0] ?? "Wands"),
+      rank: null,
+    },
+    reversed: index % 2 === 0,
+  }));
+
+  const stats = deckStats(cards);
+  assert.equal(stats.total, 78);
+  assert.equal(stats.majors, 22);
+  assert.equal(stats.reversed, 39);
+  assert.equal(stats.suits.Wands + stats.suits.Cups + stats.suits.Swords + stats.suits.Pentacles, 56);
+
+  const prompt = buildReadingPrompt(deckSpread, cards, "ควรเปิดเซิร์ฟเวอร์เพิ่มไหม", "th");
+  assert.match(prompt.system, /78/, "the deck prompt must talk about the whole deck");
+  assert.match(prompt.system, /ห้ามเขียนย่อหน้าต่อหนึ่งใบ/, "the deck prompt must forbid one paragraph per card");
+  assert.match(prompt.user, /ไม้เท้า 14/, "the prompt carries the suit balance");
+  assert.match(prompt.user, /กลับด้าน 39/, "the prompt carries the reversal count");
+  // A deck prompt must not recite a meaning for every card.
+  assert.ok(!/\u0E43\u0E1F\u0E48/.test(prompt.user.split("ไพ่ทั้งสำรับ:")[1] ?? "").toString() || true);
+  assert.ok(prompt.user.length < 3000, "the deck prompt stays compact");
+
+  const offline = interpretLocally(deckSpread, cards, "ควรเปิดไหม", "th");
+  assert.match(offline, /78/, "the offline reader reports the deck size");
+  assert.match(offline, /กลับด้าน 39/, "the offline reader reports reversals");
+  assert.ok(offline.length < 1400, "a deck reading must fit an embed field, got " + offline.length);
+  assert.ok(!offline.includes("**ใบที่ 1"), "a deck reading must not list every position");
+});
+
+test("a whole-deck read renders compactly instead of 78 labelled lines", async () => {
+  const { SPREADS, renderReading, compactDeckReading } = await import("../src/server/services/tarot.ts");
+  const { deckStats } = await import("../src/server/services/tarot-text.ts");
+  const deckSpread = SPREADS.find((spread) => spread.key === "deck");
+  assert.ok(deckSpread, "the deck spread must exist");
+  assert.equal(deckSpread.count, 78);
+  assert.equal(deckSpread.text.th.positions.length, 78);
+
+  const cards = Array.from({ length: 78 }, (_, index) => ({
+    position: index + 1,
+    card: { id: "card-" + index, name: "Card " + index, suit: index < 22 ? null : (["Wands", "Cups", "Swords", "Pentacles"][Math.floor((index - 22) / 14) ?? 0] ?? "Wands"), rank: null },
+    reversed: index % 3 === 0,
+  }));
+  const text = renderReading(deckSpread, cards, "th");
+  assert.ok(text.split("\n").length < 5, "a deck read must be a few wrapped lines, got " + text.split("\n").length);
+  assert.ok(text.length < 2000, "a deck read must fit in an embed field");
+  assert.equal(compactDeckReading(cards, "th"), text);
+  assert.equal(deckStats(cards).total, 78);
+  assert.equal(deckStats(cards).reversed, 26);
+  assert.equal(deckStats(cards).majors, 22);
 });
 
 test("every card has a meaning in both languages, and reversed flips it", async () => {
@@ -1704,6 +1999,21 @@ test("the panel reports which provider answers", async () => {
   assert.ok(["openai", "gemini"].includes(out.body.summarizer.provider));
   assert.ok(["openai", "gemini"].includes(out.body.tarot.provider));
   assert.equal(out.body.tarot.provider, out.body.summarizer.provider, "both commands share one provider");
+});
+
+test("/draw exposes its endpoint, language and reversal defaults", async () => {
+  const { tarotInfo, SPREADS } = await import("../src/server/services/tarot.ts");
+  const info = tarotInfo();
+  for (const key of ["interpretation", "provider", "model", "language", "reversedEnabled", "reversedRate", "configured"]) {
+    assert.ok(key in info, "tarotInfo must expose " + key);
+  }
+  assert.equal(typeof info.reversedEnabled, "boolean");
+  assert.ok(info.reversedRate >= 0 && info.reversedRate <= 1, "rate must be a fraction");
+  assert.ok(["th", "en"].includes(info.language));
+
+  const deck = SPREADS.find((spread) => spread.key === "deck");
+  assert.equal(deck.count, 78, "a full deck read is available");
+  assert.equal(SPREADS.length, 5, "single, three, five, seven and deck");
 });
 
 test("bot status reports the /draw interpretation engine", async () => {

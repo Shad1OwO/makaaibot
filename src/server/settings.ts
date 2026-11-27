@@ -29,6 +29,10 @@ export interface CrabSettings {
   tarot?: {
     /** "th" (default) or "en": language for /draw card names and interpretations. */
     language?: string;
+    /** Whether drawn cards may be reversed (default true). */
+    reversedEnabled?: boolean;
+    /** Chance (0..1) that a card is reversed when reversals are on (default 0.5). */
+    reversedRate?: number;
   };
 }
 

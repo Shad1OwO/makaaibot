@@ -177,8 +177,11 @@ export function BotStatus() {
             <Chip tone={bot.data.tarot.language === "th" ? "ok" : "neutral"}>
               {bot.data.tarot.language === "th" ? "ไทย (Thai)" : "English"}
             </Chip>
-            <Chip tone="neutral">4 spreads</Chip>
+            <Chip tone="neutral">5 spreads</Chip>
             <Chip tone="neutral">78 cards</Chip>
+            <Chip tone="neutral">
+              reversals {bot.data.tarot.reversedEnabled ? "on " + Math.round(bot.data.tarot.reversedRate * 100) + "%" : "off"}
+            </Chip>
           </div>
           <p className="mt-3 text-[11.5px] leading-relaxed text-fg-muted">
             Card names, spread positions and the interpretation all follow this language; Thai is the default.

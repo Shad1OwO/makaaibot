@@ -161,7 +161,7 @@ Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, an
 | `/mod member ban|kick|timeout|warn` | Moderate a member; every action is written to the same case log the panel shows |
 | `/mod history` | Check a member's active timeout case |
 | `/summarize messages:<2-200> private:<true|false>` | Read the previous messages in the channel and post a summary |
-| `/draw spread:<single|three|five|seven> question:<text> private:<bool>` | Tarot reading drawn from the OurTarot API, interpreted in Thai by the AI |
+| `/draw spread:<single|three|five|seven|deck> question:<text> reversed:<bool> rate:<0-100> private:<bool>` | Tarot reading drawn from the OurTarot API, interpreted in Thai by the AI |
 | `/crab` | Link to the panel |
 
 ### /summarize
@@ -303,12 +303,71 @@ errors, and `private:true` keeps the result ephemeral. Requires the
 
 ```text
 /draw spread:three question:should I ship the rework this cycle?
+/draw spread:deck reversed:false
+/draw spread:seven rate:75
 ```
 
-Calls `OURTAROT_API_KEY`-protected `https://ourtarot.vercel.app/api/draw` in the order the service expects -
-`shuffle(78, rounds=3)` -> `cut(order)` -> `orient(count)` - and maps the returned deck indices (0-77) onto the
-standard 78-card tarot deck. Four spreads are built in: one card, Past/Present/Future, a 5-card cross and a 7-card
-horseshoe. `private:true` keeps the reading ephemeral.
+Calls `OURTAROT_API_KEY`-protected `https://ourtarot.vercel.app/api/draw` in the order the service expects, and maps
+the returned deck indices (0-77) onto the standard 78-card tarot deck.
+
+| Option | Meaning |
+| --- | --- |
+| `spread` | `single`, `three`, `five`, `seven` or `deck` (all 78 cards) |
+| `question` | Optional question, shown and used by the interpretation |
+| `reversed` | Allow reversed cards. Defaults to `OURTAROT_REVERSED_ENABLED` |
+| `rate` | 0-100: percent chance a card is reversed. Defaults to `OURTAROT_REVERSED_RATE` |
+| `private` | Only show the reading to you |
+
+**Three API calls per draw**, because the service has no "draw N cards" action:
+
+```text
+POST /api/draw  {"action":"shuffle","size":78,"rounds":3}          -> {"order":[...78 shuffled indices...]}
+POST /api/draw  {"action":"cut","order":[...]}                     -> {"cutIndex":n,"order":[...cut deck...]}
+POST /api/draw  {"action":"orient","count":3,"enabled":true,"rate":0.5}  -> {"reversed":[false,true,false]}
+```
+
+The drawn cards are the **top `count` entries of the cut order** - not the shuffle order - so the cut is always used.
+
+```dotenv
+OURTAROT_API_URL=https://ourtarot.vercel.app/api/draw   # full endpoint URL
+OURTAROT_API_KEY=your-token                            # sent as "Authorization: api-key <token>"
+OURTAROT_REVERSED_ENABLED=1                            # allow reversed cards (default on)
+OURTAROT_REVERSED_RATE=0.5                             # 50% chance per card
+```
+
+`OURTAROT_API_BASE_URL` (host only, no path) is still accepted for older installs, so either form works.
+
+### Reversals
+
+The API draws every card **upright** unless it is explicitly asked to orient them, so reversals are opt-in:
+
+| Request | Result |
+| --- | --- |
+| `{"action":"orient","count":3}` | every card upright |
+| `{"action":"orient","count":3,"enabled":false,"rate":0.5}` | every card upright (rate ignored) |
+| `{"action":"orient","count":3,"enabled":true}` | flipped, 50% chance |
+| `{"action":"orient","count":3,"enabled":true,"rate":0.5}` | flipped per card at that chance |
+| `{"action":"orient","count":3,"enabled":true,"rate":1}` | every card reversed |
+
+`rate` must be between `0` and `1` - the API rejects anything outside it - so the Discord option (0-100) is divided
+by 100 and clamped before it is sent. The embed always states which mode produced the cards
+(`3 ใบ · กลับด้าน 2 ใบ · โอกาสกลับด้าน 50%`), because "no reversed cards" and "reversals disabled" look identical
+in a reading but mean different things.
+
+### Full-deck reads
+
+`spread:deck` draws all 78 cards. Writing 78 paragraphs would be unreadable and overflow Discord's embed limits, so:
+
+- the description becomes a compact card list (`ไพ่ราชินีเหรียญ · ไพ่ 2 เหรียญ · ...`, reversed cards marked `↺`)
+- the model gets a **different prompt**: read the balance of suits, the major-arcana count and the reversal rate
+  instead of one paragraph per card
+- the offline engine prints the same statistics (`สำรับครบ 78 ใบ · กลับด้าน 41 ใบ (53%)`)
+
+### Rate limits
+
+The service allows **60 calls per window** and answers `429 rate_limit_exceeded` past that. One draw costs three calls,
+so roughly 20 draws per window. A 429 is surfaced as its own message ("the cards are being asked for too often")
+rather than as a generic failure.
 
 The drawn cards are then **interpreted by the same AI provider `/summarize` uses** - OpenAI-compatible or Gemini
 (see [AI providers](#ai-providers)). The embed shows the cards first, then a `คำทำนาย` (Interpretation) field: one
@@ -342,6 +401,9 @@ An unset or misspelled value falls back to Thai rather than silently switching t
 language instruction and answers in English anyway, the reply is rejected and the built-in Thai reading is posted
 instead - a wrong-language paragraph reads as someone else's words, so it is never shown as the AI's.
 
+The Thai check is stricter than "contains Thai script": stray Chinese/Japanese characters emitted mid-sentence
+(a real failure seen in testing, e.g. `或缺`, `ページ`) fail the check even when the rest of the text is Thai.
+
 The prompt and the shared provider plumbing live in [src/server/services/ai.ts](src/server/services/ai.ts), so retries,
 the reasoning-budget recovery and the console diagnostics are identical for both commands:
 
@@ -361,7 +423,8 @@ OURTAROT_API_BASE_URL=https://ourtarot.vercel.app   # optional override
 ```
 
 With no key the command is registered but replies that drawing is not configured. Provider errors (bad key, service
-down, timeout) surface as readable messages instead of failing silently.
+down, timeout, rate limit) surface as readable messages instead of failing silently. A reply from the service that
+does not list all 78 cards exactly once is rejected instead of producing a broken reading.
 
 ## Panel access modes
 

@@ -24,23 +24,51 @@ const oauthConfigured = Boolean(clientId && clientSecret);
 /* ------------------------------------------------------------------- tarot */
 
 export interface TarotSettings {
-  baseUrl: string;
+  /** Full endpoint URL, e.g. https://ourtarot.vercel.app/api/draw. */
+  apiUrl: string;
   apiKey: string;
   enabled: boolean;
   /** Language for card names, positions and the interpretation: th (default) or en. */
   language: "th" | "en";
+  /** Whether drawn cards may be reversed by default. */
+  reversedEnabled: boolean;
+  /** Chance (0..1) that a card is reversed when reversals are on. */
+  reversedRate: number;
+}
+
+/**
+ * Resolve the draw endpoint.
+ *
+ * The API is documented with a full URL (https://ourtarot.vercel.app/api/draw) but older
+ * installs only set the host. Both forms are accepted so a .env written either way works.
+ */
+function resolveTarotUrl(raw: string): string {
+  const value = raw.trim().replace(/\/$/, "");
+  if (!value) return "https://ourtarot.vercel.app/api/draw";
+  return value.endsWith("/api/draw") ? value : value + "/api/draw";
 }
 
 /** /draw settings, resolved per call so .env edits apply without a rebuild. */
 export function tarotSettings(): TarotSettings {
-  const baseUrl = ((process.env.OURTAROT_API_BASE_URL ?? "").trim() || "https://ourtarot.vercel.app").replace(/\/$/, "");
-  const apiKey = (process.env.OURTAROT_API_KEY ?? "").trim();
   const file = loadSettings(rootDir).tarot ?? {};
+  const apiKey = (process.env.OURTAROT_API_KEY ?? "").trim();
+  const apiUrl = resolveTarotUrl(
+    process.env.OURTAROT_API_URL ?? process.env.OURTAROT_API_BASE_URL ?? "",
+  );
+
   const raw = (trimValue(process.env.OURTAROT_LANGUAGE) || String(file.language ?? "")).trim().toLowerCase();
   // Thai is the default: the bot was built for a Thai-speaking server, and an unset value
   // must not silently switch to English.
   const language: "th" | "en" = raw === "en" || raw === "english" ? "en" : "th";
-  return { baseUrl, apiKey, enabled: Boolean(apiKey), language };
+
+  // Reversals are on by default: the API only flips cards when asked, and a deck that can
+  // never be reversed is not a tarot reading. Setting 0 turns them off entirely.
+  const rawReversed = trimValue(process.env.OURTAROT_REVERSED_ENABLED) || String(file.reversedEnabled ?? "");
+  const reversedEnabled = rawReversed === "" ? true : ["1", "true", "yes", "on"].includes(rawReversed.trim().toLowerCase());
+  const rawRate = num(trimValue(process.env.OURTAROT_REVERSED_RATE)) ?? num(file.reversedRate);
+  const reversedRate = Math.min(1, Math.max(0, rawRate ?? 0.5));
+
+  return { apiUrl, apiKey, enabled: Boolean(apiKey), language, reversedEnabled, reversedRate };
 }
 const panelPassword = trimValue(process.env.PANEL_PASSWORD);
 const trustLocal = bool(process.env.PANEL_TRUST_LOCAL);

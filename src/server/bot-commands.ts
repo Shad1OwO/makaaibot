@@ -57,7 +57,7 @@ export function buildCommands() {
     );
   const draw = new SlashCommandBuilder()
     .setName("draw")
-    .setDescription("Draw tarot cards for a reading")
+    .setDescription("Draw tarot cards and interpret them")
     .addStringOption((option) =>
       option
         .setName("spread")
@@ -67,11 +67,30 @@ export function buildCommands() {
           { name: "Past - Present - Future", value: "three" },
           { name: "Cross (5 cards)", value: "five" },
           { name: "Horseshoe (7 cards)", value: "seven" },
+          { name: "Full deck (78 cards)", value: "deck" },
         )
         .setRequired(false),
     )
     .addStringOption((option) =>
-      option.setName("question").setDescription("What are you asking the cards?").setMaxLength(200).setRequired(false),
+      option
+        .setName("question")
+        .setDescription("What are you asking the cards?")
+        .setMaxLength(200)
+        .setRequired(false),
+    )
+    .addBooleanOption((option) =>
+      option
+        .setName("reversed")
+        .setDescription("Allow reversed cards (default: on, 50% chance each)")
+        .setRequired(false),
+    )
+    .addIntegerOption((option) =>
+      option
+        .setName("rate")
+        .setDescription("Percent chance a card is reversed, 0-100 (default: 50)")
+        .setMinValue(0)
+        .setMaxValue(100)
+        .setRequired(false),
     )
     .addBooleanOption((option) =>
       option.setName("private").setDescription("Only show the reading to you").setRequired(false),
