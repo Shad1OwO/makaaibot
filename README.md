@@ -146,14 +146,131 @@ Derived-server check: auto role needs the bot's role **above** the roles it gran
 
 ### 5. Going to production
 
+Production is one process on one port: it serves the built panel **and** the API, and holds the Discord gateway
+connection. The three commands are:
+
 ```bash
-npm run build
-npm start                 # single port: serves the panel AND the API
+npm ci                     # install exactly what package-lock.json pins
+npm run build              # dist/web (panel) + dist/server (API)
+npm start                  # single process, single port: panel AND API
 ```
 
-Then set `PUBLIC_URL` to the public address, `SECURE_COOKIES=1` behind HTTPS, and keep `SESSION_SECRET` stable
-(changing it invalidates every session). Global slash commands may take up to an hour to appear - use
-`DISCORD_DEV_GUILD_ID` to test instantly. Changing `DISCORD_BOT_TOKEN` requires a restart.
+After `npm start`, open `http://localhost:4310` - the panel is there, not on 5180. (5180 is the Vite dev server
+used by `npm run dev`; a production deploy never runs it.)
+
+Optional, if you want a leaner install after the build:
+
+```bash
+npm prune --omit=dev       # drop the build toolchain, keep runtime deps
+```
+
+Verified by deploying `main` into a clean temporary clone with no `node_modules`, `dist` or `.env`:
+`npm ci` (19-46s) -> `npm run build` (~5s) -> `npm start` served the panel (`/` plus `/assets/*.js`), answered
+`/api/health`, created the SQLite file, and kept working after `npm prune --omit=dev`.
+
+#### Environment for a deployment
+
+`.env` is gitignored, so a deployed copy needs its own. Set these in the host's environment-variable panel (or
+write a `.env` next to `package.json` - both work):
+
+```dotenv
+PORT=4310
+PUBLIC_URL=https://panel.example.com     # the address people type; origin checks use it
+SESSION_SECRET=<random 32-byte hex>      # changing it signs everyone out
+NODE_ENV=production
+SECURE_COOKIES=1                         # only if you serve it over HTTPS
+
+DISCORD_BOT_TOKEN=...
+DISCORD_CLIENT_ID=...
+DISCORD_CLIENT_SECRET=...
+DISCORD_REDIRECT_URI=https://panel.example.com/auth/discord/callback
+# or, for a single-machine panel with no Discord sign-in:
+AUTH_MODE=password
+PANEL_PASSWORD=<long string>
+
+SUMMARY_API_KEY=...                      # AI for /summarize + /draw (or GEMINI_API_KEY)
+OURTAROT_API_URL=https://ourtarot.vercel.app/api/draw
+OURTAROT_API_KEY=...
+```
+
+Generate the secret with
+`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. The three settings that most often
+break a deploy are `PUBLIC_URL` (must match the address in the browser or state-changing requests are rejected as
+cross-origin), `SECURE_COOKIES` (must be `1` behind HTTPS or the cookie is dropped), and a missing
+`SESSION_SECRET` (a random one is generated per boot, so every restart signs everyone out - the boot log warns
+about it).
+
+Requirements on the host: **Node 24 or newer** (checked: 26.x) and a writable directory for the database
+(`DATABASE_PATH`, default `.data/crablouge.db`). No native modules and no separate database server - it uses
+`node:sqlite`, so `npm ci` needs no compiler.
+
+#### Deploying to a hosted platform
+
+Any host that runs a Node process works (Railway, Render, Fly, a VPS, Docker). Configure it as:
+
+```text
+Build command:  npm ci && npm run build
+Start command:  npm start
+Health check:   /api/health
+```
+
+Keep the start command to **exactly one instance**: the Discord gateway connection and the SQLite file must not be
+shared by two replicas. Put `DATABASE_PATH` on a persistent volume if the platform has ephemeral storage, or the
+moderation log, settings and sessions are lost on redeploy.
+
+#### VPS, systemd or `pm2`
+
+Something has to keep the process alive across reboots and crashes:
+
+```ini
+# /etc/systemd/system/crablouge.service
+[Unit]
+Description=CrabLouge Discord bot + panel
+After=network.target
+
+[Service]
+Type=simple
+User=crablouge
+WorkingDirectory=/srv/crablouge
+EnvironmentFile=/srv/crablouge/.env
+ExecStart=/usr/bin/node --enable-source-maps dist/server/index.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl enable --now crablouge
+sudo journalctl -u crablouge -f        # the boot log names the auth mode and both AI engines
+```
+
+Equivalents: `pm2 start dist/server/index.js --name crablouge`, or `docker run` with the same env vars and a
+volume for `.data`.
+
+#### Updating a deployment
+
+```bash
+git pull
+npm ci && npm run build
+sudo systemctl restart crablouge        # or: pm2 restart crablouge / redeploy the platform app
+```
+
+Slash commands re-register on every boot. **Global** commands can take up to an hour to propagate, so set
+`DISCORD_DEV_GUILD_ID` while testing and remove it when you are done. Changing `DISCORD_BOT_TOKEN` needs a restart.
+A restart briefly drops the gateway connection: Discord replays missed events, so moderation history is not lost.
+
+#### Checking a live deployment
+
+```bash
+curl -s https://panel.example.com/api/health     # {"ok":true,"demoMode":false,...}
+npm run doctor                                   # verifies token, intents and redirect URI
+```
+
+`demoMode:true` after a deploy means Discord credentials are missing - the app deliberately runs on sample data
+rather than crashing.
+
 ## Slash commands
 
 | Command | What it does |
