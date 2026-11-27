@@ -194,11 +194,20 @@ OURTAROT_API_KEY=...
 ```
 
 Generate the secret with
-`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. The three settings that most often
-break a deploy are `PUBLIC_URL` (must match the address in the browser or state-changing requests are rejected as
-cross-origin), `SECURE_COOKIES` (must be `1` behind HTTPS or the cookie is dropped), and a missing
-`SESSION_SECRET` (a random one is generated per boot, so every restart signs everyone out - the boot log warns
-about it).
+`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+
+Two settings that most often break a deploy:
+
+- **`SECURE_COOKIES=1` behind HTTPS.** Verified: it adds the `Secure` flag to the session cookie, so a browser
+  only sends it over HTTPS. Set it to `1` when the panel is served over HTTPS, and leave it `0` for plain
+  `http://localhost` - otherwise the browser silently drops the cookie and every request looks signed out.
+- **A stable `SESSION_SECRET`.** When unset, a random secret is generated per boot (the log warns
+  `SESSION_SECRET is unset`), so every restart signs everyone out. Setting it keeps sessions across restarts.
+
+`PUBLIC_URL` is the address people type; it becomes the panel link `/crab` posts and is one of the origins allowed
+for state-changing requests. The request's own `Host` is also allowed, so a stale `PUBLIC_URL` behind a correctly
+configured reverse proxy does not lock you out - but a genuinely foreign `Origin` is rejected with `403`
+(verified), which is the CSRF guard doing its job.
 
 Requirements on the host: **Node 24 or newer** (checked: 26.x) and a writable directory for the database
 (`DATABASE_PATH`, default `.data/crablouge.db`). No native modules and no separate database server - it uses
